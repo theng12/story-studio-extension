@@ -40,7 +40,7 @@ export async function flowCommand(command) {
     };
 
     const IMAGE_ASPECT = { '16:9': 3, '9:16': 2 };
-    const VIDEO_ASPECT = { '16:9': 2 };
+    const VIDEO_ASPECT = { '16:9': 2, '9:16': 1 };
     const VIDEO_STATUS_GENERATING = 2;
     const VIDEO_STATUS_DONE = 3;
 
@@ -240,27 +240,29 @@ export async function flowCommand(command) {
       const mode = payload.mode === 'text' ? 'text' : 'image';
       const modelKey = String(payload.modelKey || '').trim();
       const aspect = VIDEO_ASPECT[payload.aspectRatio || '16:9'];
-      if (!aspect) throw new Error(`Unsupported video aspect ratio ${payload.aspectRatio} (use 16:9).`);
+      if (!aspect) throw new Error(`Unsupported video aspect ratio ${payload.aspectRatio} (use 16:9 or 9:16).`);
       if (!String(payload.prompt || '').trim()) throw new Error('Empty video prompt.');
       const mediaIds = (Array.isArray(payload.mediaIds) && payload.mediaIds.length
         ? payload.mediaIds
         : payload.mediaId ? [payload.mediaId] : []).filter(Boolean);
       if (mode === 'image' && !mediaIds.length) throw new Error('Image-to-video requires a reference image.');
-      const token = await mintToken('VIDEO_GENERATION');
-      const context = clientContext(projectId, token);
-      const requestIds = [null, null, null, null, upperUuid(), upperUuid()];
+      const outputCount = Math.max(1, Math.min(4, Number(payload.outputCount) || 1));
+      const rpcName = requireRpc(mode === 'text' ? 'textToVideo' : 'imageToVideo');
       const textInput = [null, null, [[[String(payload.prompt)]]]];
-      const request = mode === 'text'
-        ? [textInput, modelKey, aspect, null, requestIds]
-        : [textInput, mediaIds.map((id) => [null, id]), modelKey, aspect, null, requestIds];
-      const result = await rpc(
-        mode === 'text' ? requireRpc('textToVideo') : requireRpc('imageToVideo'),
-        [[request], context, [upperUuid(), 2]],
-        projectId
-      );
-      const mediaId = result?.[2]?.[0]?.[3]?.[4] || result?.[2]?.[1]?.[0]?.[0];
-      if (typeof mediaId !== 'string' || !mediaId) throw new Error('Flow video submit returned no media id.');
-      return { mediaId };
+      const outMediaIds = [];
+      for (let i = 0; i < outputCount; i++) {
+        const token = await mintToken('VIDEO_GENERATION');
+        const context = clientContext(projectId, token);
+        const requestIds = [null, null, null, null, upperUuid(), upperUuid()];
+        const request = mode === 'text'
+          ? [textInput, modelKey, aspect, null, requestIds]
+          : [textInput, mediaIds.map((id) => [null, id]), modelKey, aspect, null, requestIds];
+        const result = await rpc(rpcName, [[request], context, [upperUuid(), 2]], projectId);
+        const mediaId = result?.[2]?.[0]?.[3]?.[4] || result?.[2]?.[1]?.[0]?.[0];
+        if (typeof mediaId !== 'string' || !mediaId) throw new Error('Flow video submit returned no media id.');
+        outMediaIds.push(mediaId);
+      }
+      return { mediaId: outMediaIds[0], mediaIds: outMediaIds };
     };
 
     const checkVideo = async () => {

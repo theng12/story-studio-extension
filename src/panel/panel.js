@@ -18,6 +18,11 @@ const state = {
   openSet: new Set(),
   detected: { image: 'flow', video: 'flow', audio: 'fish' },
   attachedRefs: [],
+  aspectRatio: '16:9',
+  videoSubMode: 'ingredients',
+  videoResolution: '720p',
+  videoDuration: 5,
+  videoCount: 1,
 };
 
 async function send(msg) {
@@ -66,7 +71,30 @@ function resolvedCurrentProvider() {
   };
 }
 
+function maxRefsForCurrentMode(provider) {
+  if (state.activeMode === 'video') {
+    const sub = provider?.subModes?.find((s) => s.id === state.videoSubMode) || provider?.subModes?.[0];
+    return sub?.maxRefs ?? 4;
+  }
+  return provider?.maxRefs ?? 4;
+}
+
+function updateRefHeader() {
+  const { provider } = resolvedCurrentProvider();
+  const max = maxRefsForCurrentMode(provider);
+  if (state.attachedRefs.length > max) state.attachedRefs = state.attachedRefs.slice(0, max);
+  const count = state.attachedRefs.length;
+  if (state.activeMode === 'video') {
+    const label = state.videoSubMode === 'frames' ? 'Frames' : 'Ingredients';
+    $('visual-ref-label').textContent = `${label} (${count} / ${max})`;
+  } else {
+    $('visual-ref-label').textContent = `Reference images (${count} / ${max})`;
+  }
+  $('visual-attach-btn').disabled = count >= max;
+}
+
 function renderRefChips() {
+  updateRefHeader();
   const host = $('visual-ref-chips');
   host.replaceChildren();
   state.attachedRefs.forEach((ref, idx) => {
@@ -85,6 +113,21 @@ function renderRefChips() {
     chip.append(name, remove);
     host.append(chip);
   });
+}
+
+function renderPills(el, items, activeValue, onSelect) {
+  el.replaceChildren();
+  for (const item of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const active = item.id === activeValue;
+    btn.className = `pill-btn${active ? ' active' : ''}`;
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', String(active));
+    btn.textContent = item.label;
+    btn.addEventListener('click', () => onSelect(item.id));
+    el.append(btn);
+  }
 }
 
 function renderProviders() {
@@ -170,14 +213,14 @@ function renderWorkspace() {
   $('fields-visual').hidden = isAudio;
   $('fields-audio').hidden = !isAudio;
 
+  const isVideo = mode === 'video';
+  $('video-controls').hidden = !isVideo;
+
   if (!isAudio && provider) {
-    $('visual-prompt-label').textContent = mode === 'video' ? 'Motion prompt' : 'Prompt';
-    $('visual-prompt').placeholder = mode === 'video'
+    $('visual-prompt-label').textContent = isVideo ? 'Motion prompt' : 'Prompt';
+    $('visual-prompt').placeholder = isVideo
       ? 'Describe camera motion and action…'
       : 'Describe the scene or character turnaround…';
-    $('visual-ref-label').textContent = mode === 'video'
-      ? 'Start / reference image'
-      : 'Reference images (optional, up to 4)';
 
     const modelSelect = $('visual-model');
     const prevModel = modelSelect.value;
@@ -192,18 +235,64 @@ function renderWorkspace() {
       modelSelect.value = prevModel;
     }
 
-    const aspectSelect = $('visual-aspect');
-    const prevAspect = aspectSelect.value;
-    aspectSelect.replaceChildren();
-    for (const r of provider.aspects || ['16:9']) {
-      const opt = document.createElement('option');
-      opt.value = r;
-      opt.textContent = r;
-      aspectSelect.append(opt);
+    const activeModel = (provider.models || []).find((m) => m.id === modelSelect.value) || provider.models?.[0];
+    const aspects = activeModel?.aspects || provider.aspects || ['16:9', '9:16'];
+    if (!aspects.includes(state.aspectRatio)) state.aspectRatio = aspects[0];
+    renderPills(
+      $('visual-aspect-pills'),
+      aspects.map((a) => ({ id: a, label: a })),
+      state.aspectRatio,
+      (picked) => {
+        state.aspectRatio = picked;
+        renderWorkspace();
+      }
+    );
+
+    if (isVideo) {
+      const subs = provider.subModes || [{ id: 'ingredients', label: 'Ingredients' }, { id: 'frames', label: 'Frames' }];
+      if (!subs.some((s) => s.id === state.videoSubMode)) state.videoSubMode = subs[0].id;
+      renderPills($('vid-submode-pills'), subs, state.videoSubMode, (picked) => {
+        state.videoSubMode = picked;
+        renderWorkspace();
+      });
+
+      const resolutions = activeModel?.resolutions || ['360p', '720p'];
+      if (!resolutions.includes(state.videoResolution)) state.videoResolution = resolutions[resolutions.length - 1];
+      renderPills(
+        $('vid-res-pills'),
+        resolutions.map((r) => ({ id: r, label: r })),
+        state.videoResolution,
+        (picked) => {
+          state.videoResolution = picked;
+          renderWorkspace();
+        }
+      );
+
+      const minDur = activeModel?.durationMin ?? 3;
+      const maxDur = activeModel?.durationMax ?? 15;
+      if (state.videoDuration < minDur || state.videoDuration > maxDur) {
+        state.videoDuration = activeModel?.durationDefault ?? minDur;
+      }
+      const slider = $('vid-len-slider');
+      slider.min = String(minDur);
+      slider.max = String(maxDur);
+      slider.value = String(state.videoDuration);
+      slider.disabled = minDur === maxDur;
+      $('vid-len-val').textContent = `${state.videoDuration}s`;
+
+      const counts = activeModel?.counts || [1, 2, 3, 4];
+      if (!counts.includes(state.videoCount)) state.videoCount = counts[0];
+      renderPills(
+        $('vid-count-pills'),
+        counts.map((c) => ({ id: String(c), label: `x${c}` })),
+        String(state.videoCount),
+        (picked) => {
+          state.videoCount = Number(picked);
+          renderWorkspace();
+        }
+      );
     }
-    if ([...aspectSelect.options].some((o) => o.value === prevAspect)) {
-      aspectSelect.value = prevAspect;
-    }
+    renderRefChips();
   }
 
   const runBtn = $('run-btn');
@@ -295,10 +384,18 @@ $('gateway-auto').addEventListener('change', async (e) => {
   await refresh();
 });
 
+$('visual-model').addEventListener('change', () => renderWorkspace());
+$('vid-len-slider').addEventListener('input', (e) => {
+  state.videoDuration = Number(e.target.value);
+  $('vid-len-val').textContent = `${state.videoDuration}s`;
+});
+
 $('visual-attach-btn').addEventListener('click', () => $('visual-refs').click());
 $('visual-refs').addEventListener('change', async (e) => {
+  const { provider } = resolvedCurrentProvider();
+  const max = maxRefsForCurrentMode(provider);
   const added = await filesToRefs(e.target.files);
-  state.attachedRefs = [...state.attachedRefs, ...added].slice(0, 4);
+  state.attachedRefs = [...state.attachedRefs, ...added].slice(0, max);
   e.target.value = '';
   renderRefChips();
 });
@@ -324,7 +421,7 @@ $('run-btn').addEventListener('click', async () => {
         provider: resolvedId,
         prompt: $('visual-prompt').value,
         modelId: $('visual-model').value,
-        aspectRatio: $('visual-aspect').value,
+        aspectRatio: state.aspectRatio,
         references: state.attachedRefs,
       });
       if (!res?.ok) throw new Error(res?.error || 'Image generation failed');
@@ -336,12 +433,17 @@ $('run-btn').addEventListener('click', async () => {
         type: 'manual:video',
         provider: resolvedId,
         prompt: $('visual-prompt').value,
-        modelKey: $('visual-model').value,
-        aspectRatio: $('visual-aspect').value,
+        modelFamily: $('visual-model').value,
+        videoSubMode: state.videoSubMode,
+        aspectRatio: state.aspectRatio,
+        resolution: state.videoResolution,
+        durationSec: state.videoDuration,
+        outputCount: state.videoCount,
         references: state.attachedRefs,
       });
       if (!res?.ok) throw new Error(res?.error || 'Video generation failed');
-      showNote($('provider-note'), 'Video downloaded to StoryStudio folder.', 'ok');
+      const count = res.mediaIds?.length || state.videoCount;
+      showNote($('provider-note'), `Video (${count}x) downloaded to StoryStudio folder.`, 'ok');
     } else {
       const res = await send({
         type: 'manual:audio',

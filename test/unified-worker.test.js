@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { selectPreferredFlowTab, projectIdFromUrl } from '../src/lib/flow-tabs.js';
-import { buildUnifiedInventory, quoteForJob } from '../src/lib/catalog.js';
+import { buildUnifiedInventory, quoteForJob, resolveOmniVideoKey } from '../src/lib/catalog.js';
 import { detectOpenProviders, resolveProvider } from '../src/lib/providers.js';
 import { runGatewayTick } from '../src/background.js';
 
@@ -75,17 +75,34 @@ test('buildUnifiedInventory reports live image and video models once signed into
     observedAt: '2026-12-03T15:00:00Z',
   });
   assert.equal(inv.source, 'live');
-  assert.ok(inv.models.some((m) => m.id === 'BELUGA' && m.modality === 'image'));
-  assert.ok(inv.models.some((m) => m.id === 'macaron_cookie_r2v_3s' && m.modality === 'video'));
-  assert.ok(inv.models.some((m) => m.id === 'veo_3_1_t2v_lite' && m.modality === 'video'));
+  assert.ok(inv.models.some((m) => m.id === 'BELUGA' && m.modality === 'image' && m.aspectRatios.includes('9:16')));
+  const omniRef = inv.models.find((m) => m.id === 'macaron_cookie_r2v_3s' && m.modality === 'video');
+  assert.ok(omniRef);
+  assert.deepEqual(omniRef.durationsSec, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+  assert.deepEqual(omniRef.aspectRatios, ['16:9', '9:16']);
+  assert.deepEqual(omniRef.resolutions, ['360p', '720p']);
+  assert.deepEqual(omniRef.outputCounts, [1, 2, 3, 4]);
+  assert.equal(omniRef.maxReferenceImages, 4);
+  const veo = inv.models.find((m) => m.id === 'veo_3_1_t2v_lite' && m.modality === 'video');
+  assert.ok(veo);
+  assert.deepEqual(veo.durationsSec, [8]);
+  assert.deepEqual(veo.resolutions, ['720p']);
   assert.equal(buildUnifiedInventory({ signedIn: false, projectId: '4016f7a3-efe5-49e5-b09a-106b6549bd95' }), null);
 });
 
-test('quoteForJob prices Flow images at 0 credits and Omni 1.2 Flash videos by duration rate', () => {
+test('resolveOmniVideoKey maps 3-15s Omni 1.2 Flash durations and preserves Veo key', () => {
+  assert.equal(resolveOmniVideoKey({ modelFamily: 'omni_1_2_flash', mode: 'image', durationSec: 15 }), 'macaron_cookie_r2v_15s');
+  assert.equal(resolveOmniVideoKey({ modelFamily: 'omni_1_2_flash', mode: 'text', durationSec: 3 }), 'macaron_cookie_t2v_3s');
+  assert.equal(resolveOmniVideoKey({ modelFamily: 'omni_1_2_flash', mode: 'image', durationSec: 99 }), 'macaron_cookie_r2v_15s');
+  assert.equal(resolveOmniVideoKey({ modelFamily: 'veo_3_1_t2v_lite', mode: 'text', durationSec: 8 }), 'veo_3_1_t2v_lite');
+});
+
+test('quoteForJob prices Flow images at 0 credits and Omni 1.2 Flash videos by duration rate and count', () => {
   const acct = { accountId: 'flow.acc1' };
   const sha = 'a'.repeat(64);
   assert.equal(quoteForJob({ payloadSha256: sha, job: { kind: 'image' } }, acct).value, 0);
   assert.equal(quoteForJob({ payloadSha256: sha, job: { kind: 'video', modelKey: 'macaron_cookie_r2v_3s', durationSec: 3, resolution: '720p' } }, acct).value, 9);
+  assert.equal(quoteForJob({ payloadSha256: sha, job: { kind: 'video', modelKey: 'macaron_cookie_r2v_3s', durationSec: 15, resolution: '720p', outputCount: 2 } }, acct).value, 90);
 });
 
 test('runGatewayTick auto-delivers retained artifacts and executes image & video jobs under kind=all', async () => {

@@ -10,11 +10,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
-          <path d="M5 7.5A2.5 2.5 0 0 1 7.5 5h9A2.5 2.5 0 0 1 19 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 16.5v-9Z" stroke="currentColor" stroke-width="1.8"/>
-          <path d="m9.5 14.5 2-2.5 2 2 2.5-3.5 2 4H8.5l1-0.01Z" fill="currentColor" opacity="0.85"/>
-          <circle cx="9.2" cy="9.2" r="1.2" fill="currentColor"/>
-        </svg>
+        <img src="../icons/icon.svg" width="22" height="22" alt="">
       </div>
       <div class="brand-text">
         <div class="title">Story Studio</div>
@@ -77,10 +73,36 @@
             <span>Model</span>
             <select id="visual-model"></select>
           </label>
-          <label class="field aspect-col">
-            <span>Aspect</span>
-            <select id="visual-aspect"></select>
-          </label>
+          <div class="field aspect-col">
+            <span>Aspect ratio</span>
+            <div class="pill-group" id="visual-aspect-pills" role="radiogroup" aria-label="Aspect ratio"></div>
+          </div>
+        </div>
+
+        <div class="video-controls" id="video-controls" hidden>
+          <div class="field-grid">
+            <div class="field">
+              <span>Mode</span>
+              <div class="pill-group" id="vid-submode-pills" role="radiogroup" aria-label="Video mode"></div>
+            </div>
+            <div class="field res-col">
+              <span>Resolution</span>
+              <div class="pill-group" id="vid-res-pills" role="radiogroup" aria-label="Resolution"></div>
+            </div>
+          </div>
+
+          <div class="field slider-field">
+            <div class="slider-head">
+              <span>Length</span>
+              <span class="slider-val" id="vid-len-val">5s</span>
+            </div>
+            <input class="range-slider" id="vid-len-slider" type="range" min="3" max="15" step="1" value="5">
+          </div>
+
+          <div class="field">
+            <span>Outputs</span>
+            <div class="pill-group count-pills" id="vid-count-pills" role="radiogroup" aria-label="Output count"></div>
+          </div>
         </div>
 
         <div class="field">

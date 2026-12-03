@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+- Add full Google Flow Video controls: Ingredients / Frames mode pills, Aspect Ratio pills (16:9 / 9:16), Resolution pills (360p / 720p), Output count pills (x1-x4), 3-15s Length slider for Omni 1.2 Flash (8s locked for Veo 3.1 Lite), and live attached-reference counter.
+- Replace extension icon and header badge with the new obsidian + blue/emerald Story Studio icon.
+- Expose `resolutions`, `outputCounts`, `aspectRatios`, and full 3-15s duration range in live worker inventory telemetry.
+
 ## 1.1.1
 - Clamp panel and grid widths for narrow 320px–360px side-panel viewports with zero horizontal clipping.
 

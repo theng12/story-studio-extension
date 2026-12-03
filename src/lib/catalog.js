@@ -7,12 +7,62 @@ export const IMAGE_MODELS = Object.freeze([
 
 export const IMAGE_ASPECTS = Object.freeze(['16:9', '9:16']);
 
+export const OMNI_DURATIONS = Object.freeze([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+export const VIDEO_ASPECTS = Object.freeze(['16:9', '9:16']);
+export const VIDEO_RESOLUTIONS = Object.freeze(['360p', '720p']);
+export const VIDEO_COUNTS = Object.freeze([1, 2, 3, 4]);
+
 export const VIDEO_MODELS = Object.freeze([
-  { id: 'macaron_cookie_r2v_3s', label: 'Omni 1.2 Flash - 3 seconds', mode: 'image', durationsSec: [3], aspectRatios: ['16:9'], maxReferenceImages: 1 },
-  { id: 'macaron_cookie_t2v_4s', label: 'Omni 1.2 Flash - 4 seconds', mode: 'text', durationsSec: [4], aspectRatios: ['16:9'], maxReferenceImages: 0 },
-  { id: 'abra_r2v_10s', label: 'Omni Flash - 10 seconds', mode: 'image', durationsSec: [10], aspectRatios: ['16:9'], maxReferenceImages: 1 },
-  { id: 'abra_t2v_8s', label: 'Omni Flash - 8 seconds', mode: 'text', durationsSec: [8], aspectRatios: ['16:9'], maxReferenceImages: 0 },
-  { id: 'veo_3_1_t2v_lite', label: 'Veo 3.1 - Lite', mode: 'text', durationsSec: [8], aspectRatios: ['16:9'], maxReferenceImages: 0 },
+  {
+    id: 'macaron_cookie_r2v_3s',
+    label: 'Omni 1.2 Flash (Image / Ingredients)',
+    mode: 'image',
+    durationsSec: [...OMNI_DURATIONS],
+    aspectRatios: [...VIDEO_ASPECTS],
+    resolutions: [...VIDEO_RESOLUTIONS],
+    outputCounts: [...VIDEO_COUNTS],
+    maxReferenceImages: 4,
+  },
+  {
+    id: 'macaron_cookie_t2v_4s',
+    label: 'Omni 1.2 Flash (Text)',
+    mode: 'text',
+    durationsSec: [...OMNI_DURATIONS],
+    aspectRatios: [...VIDEO_ASPECTS],
+    resolutions: [...VIDEO_RESOLUTIONS],
+    outputCounts: [...VIDEO_COUNTS],
+    maxReferenceImages: 0,
+  },
+  {
+    id: 'abra_r2v_10s',
+    label: 'Omni 1.1 Flash - 10s (Ref)',
+    mode: 'image',
+    durationsSec: [10],
+    aspectRatios: [...VIDEO_ASPECTS],
+    resolutions: [...VIDEO_RESOLUTIONS],
+    outputCounts: [...VIDEO_COUNTS],
+    maxReferenceImages: 4,
+  },
+  {
+    id: 'abra_t2v_8s',
+    label: 'Omni 1.1 Flash - 8s (Text)',
+    mode: 'text',
+    durationsSec: [8],
+    aspectRatios: [...VIDEO_ASPECTS],
+    resolutions: [...VIDEO_RESOLUTIONS],
+    outputCounts: [...VIDEO_COUNTS],
+    maxReferenceImages: 0,
+  },
+  {
+    id: 'veo_3_1_t2v_lite',
+    label: 'Veo 3.1 - Lite',
+    mode: 'text',
+    durationsSec: [8],
+    aspectRatios: [...VIDEO_ASPECTS],
+    resolutions: ['720p'],
+    outputCounts: [...VIDEO_COUNTS],
+    maxReferenceImages: 0,
+  },
 ]);
 
 export const VIDEO_CREDIT_RATE = Object.freeze({
@@ -20,6 +70,7 @@ export const VIDEO_CREDIT_RATE = Object.freeze({
   macaron_cookie_r2v_3s: { '360p': 1, '720p': 3 },
   abra_t2v_8s: { '360p': 1, '720p': 3 },
   abra_r2v_10s: { '360p': 1, '720p': 3 },
+  veo_3_1_t2v_lite: { '720p': 2 },
 });
 
 export function resolveImageModelKey(input) {
@@ -36,8 +87,14 @@ export function resolveVideoModel(key) {
   return VIDEO_MODELS.find((m) => m.id === exact) || null;
 }
 
-// Report both Image and Video models as live whenever the user is signed into a Flow
-// /project/<uuid> workspace (independent of which composer pill is currently open).
+export function resolveOmniVideoKey({ modelFamily, mode, durationSec }) {
+  if (modelFamily && modelFamily !== 'omni_1_2_flash') return modelFamily;
+  const dur = Math.max(3, Math.min(15, Math.round(Number(durationSec) || (mode === 'text' ? 4 : 3))));
+  return `macaron_cookie_${mode === 'text' ? 't2v' : 'r2v'}_${dur}s`;
+}
+
+// Report both Image and Video models with full Flow capabilities (aspect ratios, resolutions,
+// output counts, 3-15s range, up to 4 references) once signed into a /project/<uuid> workspace.
 export function buildUnifiedInventory({ signedIn, projectId, observedAt = new Date().toISOString() }) {
   if (!signedIn || !projectId) return null;
   const models = [
@@ -55,6 +112,8 @@ export function buildUnifiedInventory({ signedIn, projectId, observedAt = new Da
       mode: m.mode,
       durationsSec: [...m.durationsSec],
       aspectRatios: [...m.aspectRatios],
+      resolutions: [...m.resolutions],
+      outputCounts: [...m.outputCounts],
       maxReferenceImages: m.maxReferenceImages,
     })),
   ];
@@ -80,11 +139,12 @@ export function quoteForJob(quoteRequired, account) {
   if (job.kind === 'video') {
     const rate = VIDEO_CREDIT_RATE[job.modelKey]?.[job.resolution || '720p'] ?? 3;
     const duration = Number(job.durationSec) || 4;
+    const count = Math.max(1, Math.min(4, Number(job.outputCount) || 1));
     return {
       provider: 'flow',
       accountId: account.accountId,
       payloadSha256: sha,
-      value: rate * duration,
+      value: rate * duration * count,
       unit: 'credits',
       source: 'flow.video.rate',
       observedAt,

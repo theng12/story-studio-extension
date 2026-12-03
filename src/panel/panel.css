@@ -50,13 +50,14 @@ html, body {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: linear-gradient(135deg, rgba(85, 136, 255, 0.24), rgba(46, 204, 143, 0.16));
+  background: var(--surface-2);
   border: 1px solid rgba(85, 136, 255, 0.35);
-  color: #dbe7ff;
   display: grid;
   place-items: center;
+  overflow: hidden;
   flex: 0 0 auto;
 }
+.brand-badge img { display: block; width: 100%; height: 100%; }
 
 .brand-text { flex: 1 1 auto; min-width: 0; }
 .title { font-weight: 600; font-size: 13px; letter-spacing: -0.01em; }
@@ -301,8 +302,80 @@ html, body {
 .field { display: flex; flex-direction: column; gap: 5px; flex: 1 1 0; min-width: 0; }
 .field > span { font-size: 11px; font-weight: 500; color: var(--muted); }
 
-.field-grid { display: flex; gap: 8px; width: 100%; min-width: 0; }
-.aspect-col { flex: 0 0 82px; }
+.field-grid { display: flex; gap: 8px; width: 100%; min-width: 0; align-items: flex-end; }
+.aspect-col { flex: 0 0 124px; }
+.res-col { flex: 0 0 112px; }
+
+.video-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 2px;
+}
+.video-controls[hidden] { display: none; }
+
+.pill-group {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  width: 100%;
+  min-width: 0;
+}
+
+.pill-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.pill-btn:hover { color: var(--text); }
+.pill-btn.active {
+  background: var(--accent-soft);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(85, 136, 255, 0.45);
+}
+
+.slider-field { gap: 4px; }
+.slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.slider-val {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.range-slider {
+  width: 100%;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.range-slider:disabled { opacity: 0.45; cursor: not-allowed; }
+.range-slider:focus { box-shadow: none; }
 
 textarea, input, select {
   width: 100%;

@@ -1,5 +1,5 @@
 import { getSettings, saveSettings, FLOW_WORKSPACE_URL } from './lib/config.js';
-import { buildUnifiedInventory, quoteForJob, resolveImageModelKey } from './lib/catalog.js';
+import { buildUnifiedInventory, quoteForJob, resolveImageModelKey, resolveOmniVideoKey } from './lib/catalog.js';
 import { detectOpenProviders } from './lib/providers.js';
 import { selectPreferredFlowTab, projectIdFromUrl } from './lib/flow-tabs.js';
 import { flowCommand } from './lib/flow-exec.js';
@@ -203,13 +203,22 @@ async function executeFlowVideoJob({ tab, projectId, job, settings }) {
     mediaIds.push(up.mediaId);
   }
   const mode = job.videoMode === 'text' || (!mediaIds.length && job.videoMode !== 'image') ? 'text' : 'image';
+  const durationSec = Number(job.durationSec) || (mode === 'text' ? 4 : 3);
+  const rawModel = String(job.modelKey || '').trim();
+  const modelKey = !rawModel || rawModel === 'omni_1_2_flash' || /^macaron_cookie_/.test(rawModel)
+    ? resolveOmniVideoKey({ modelFamily: 'omni_1_2_flash', mode, durationSec })
+    : rawModel;
   if (job.jobId) await reportProgress(settings, job.jobId, 'submitting', 'Submitting video generation').catch(() => {});
   const submitted = await runFlow(tab.id, 'submitVideo', {
     projectId,
     mode,
+    videoSubMode: job.videoSubMode || 'ingredients',
     prompt: job.prompt,
     mediaIds,
-    modelKey: job.modelKey || (mode === 'text' ? 'macaron_cookie_t2v_4s' : 'macaron_cookie_r2v_3s'),
+    modelKey,
+    durationSec,
+    resolution: job.resolution || '720p',
+    outputCount: Math.max(1, Math.min(4, Number(job.outputCount) || 1)),
     aspectRatio: job.aspectRatio || '16:9',
   }, settings);
   const deadline = Date.now() + 8 * 60 * 1000;
@@ -411,26 +420,39 @@ async function handleManualGenerate(msg) {
       mediaIds.push(up.mediaId);
     }
     const mode = mediaIds.length ? 'image' : 'text';
+    const durationSec = Number(msg.durationSec) || (mode === 'text' ? 4 : 5);
+    const modelFamily = msg.modelFamily || msg.modelId || 'omni_1_2_flash';
+    const modelKey = modelFamily === 'omni_1_2_flash'
+      ? resolveOmniVideoKey({ modelFamily, mode, durationSec })
+      : (msg.modelKey || modelFamily);
+    const outputCount = Math.max(1, Math.min(4, Number(msg.outputCount) || 1));
     const sub = await runFlow(tab.id, 'submitVideo', {
       projectId,
       mode,
+      videoSubMode: msg.videoSubMode || 'ingredients',
       prompt: msg.prompt,
       mediaIds,
-      modelKey: msg.modelKey || (mode === 'image' ? 'macaron_cookie_r2v_3s' : 'macaron_cookie_t2v_4s'),
+      modelKey,
+      durationSec,
+      resolution: msg.resolution || '720p',
+      outputCount,
       aspectRatio: msg.aspectRatio || '16:9',
     }, settings);
+    const targetIds = Array.isArray(sub.mediaIds) && sub.mediaIds.length ? sub.mediaIds : [sub.mediaId];
     const deadline = Date.now() + 8 * 60 * 1000;
-    while (Date.now() < deadline) {
-      const st = await runFlow(tab.id, 'checkVideo', { projectId, mediaId: sub.mediaId }, settings);
-      if (st.done) break;
-      if (st.failed) throw new Error(`Video failed (status ${st.status}).`);
-      await sleep(8000);
+    for (const mid of targetIds) {
+      while (Date.now() < deadline) {
+        const st = await runFlow(tab.id, 'checkVideo', { projectId, mediaId: mid }, settings);
+        if (st.done) break;
+        if (st.failed) throw new Error(`Video failed (status ${st.status}).`);
+        await sleep(8000);
+      }
+      const video = await fetchVideoBytes(tab.id, projectId, mid, settings);
+      const dataUrl = `data:${video.mediaType};base64,${arrayBufferToBase64(video.buffer)}`;
+      await chrome.downloads.download({ url: dataUrl, filename: `StoryStudio/${Date.now()}-${mid.slice(0, 6)}.mp4`, saveAs: false }).catch(() => {});
     }
-    const video = await fetchVideoBytes(tab.id, projectId, sub.mediaId, settings);
-    const dataUrl = `data:${video.mediaType};base64,${arrayBufferToBase64(video.buffer)}`;
-    await chrome.downloads.download({ url: dataUrl, filename: `StoryStudio/${Date.now()}.mp4`, saveAs: false }).catch(() => {});
     await addRecent({ kind: 'video', prompt: msg.prompt, ok: true });
-    return { ok: true, mediaId: sub.mediaId };
+    return { ok: true, mediaId: sub.mediaId, mediaIds: targetIds };
   }
   if (msg.type === 'manual:audio') {
     const audio = await executeAudioJob({ job: msg });
