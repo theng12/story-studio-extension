@@ -249,25 +249,28 @@ export async function runGatewayTick(deps = {}) {
       signIn: 'signed_out',
       readiness: 'not_ready',
     };
+    const workerStateFields = {
+      ...stateAccount,
+      activity: 'idle',
+      enabled: true,
+      paused: false,
+      attention: !inspected.account,
+      controlRevision: settings.controlRevision || null,
+      pacing: { minSeconds: settings.humanDelayMinSec, maxSeconds: settings.humanDelayMaxSec },
+    };
+    const accountPayload = inspected.account ? { ...workerStateFields } : null;
     const telemetry = {
       schema: 1,
       extensionVersion: chrome.runtime.getManifest?.().version || '1.0.0',
-      state: {
-        ...stateAccount,
-        activity: 'idle',
-        enabled: true,
-        paused: false,
-        attention: !inspected.account,
-        controlRevision: settings.controlRevision || null,
-        pacing: { minSeconds: settings.humanDelayMinSec, maxSeconds: settings.humanDelayMaxSec },
-      },
+      state: workerStateFields,
       ...(inspected.inventory ? { inventory: inspected.inventory } : {}),
     };
-    const tel = await (deps.reportTelemetry || reportTelemetry)(settings, telemetry, inspected.account || null);
+    const tel = await (deps.reportTelemetry || reportTelemetry)(settings, telemetry, accountPayload);
     if (tel?.control?.revision && tel.control.revision !== settings.controlRevision) {
       settings.controlRevision = tel.control.revision;
       await chrome.storage.local.set({ unifiedControlRevision: tel.control.revision }).catch(() => {});
       telemetry.state.controlRevision = tel.control.revision;
+      if (accountPayload) accountPayload.controlRevision = tel.control.revision;
     }
     if (!inspected.account) {
       await setStatus(inspected.reason || 'Waiting for Flow workspace tab.', 'warn');
@@ -278,11 +281,11 @@ export async function runGatewayTick(deps = {}) {
       return;
     }
 
-    let claim = await (deps.claimJob || claimJob)(settings, telemetry, inspected.account);
+    let claim = await (deps.claimJob || claimJob)(settings, telemetry, accountPayload);
     if (!claim?.job && claim?.quoteRequired) {
-      const quote = quoteForJob(claim.quoteRequired, inspected.account);
+      const quote = quoteForJob(claim.quoteRequired, accountPayload);
       if (quote) {
-        claim = await (deps.claimJob || claimJob)(settings, telemetry, inspected.account, quote);
+        claim = await (deps.claimJob || claimJob)(settings, telemetry, accountPayload, quote);
       }
     }
     const job = claim?.job;
@@ -393,6 +396,11 @@ export function registerExtensionListeners() {
   chrome.runtime?.onStartup?.addListener?.(() => {
     chrome.alarms?.create?.(ALARM_NAME, { periodInMinutes: 0.5 });
     void runGatewayTick();
+  });
+  chrome.tabs?.onUpdated?.addListener?.((_tabId, changeInfo, tab) => {
+    if (changeInfo.status === 'complete' && tab?.url?.startsWith(FLOW_WORKSPACE_URL)) {
+      void runGatewayTick();
+    }
   });
   chrome.runtime?.onMessage?.addListener?.((msg, _sender, sendResponse) => {
     const reply = (p) => p.then((r) => sendResponse(r)).catch((e) => sendResponse({ ok: false, error: e.message || String(e) }));
