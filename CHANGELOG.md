@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.2
+- Report `nextEligibleAt` on ready Flow workers so `quoteRequired` claims succeed immediately and chain queued jobs.
+
 ## 1.0.1
 - Match worker state fields across telemetry.state and account payloads and refresh on Flow tab load.
 

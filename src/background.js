@@ -255,6 +255,7 @@ export async function runGatewayTick(deps = {}) {
       enabled: true,
       paused: false,
       attention: !inspected.account,
+      nextEligibleAt: inspected.account ? observedAt : null,
       controlRevision: settings.controlRevision || null,
       pacing: { minSeconds: settings.humanDelayMinSec, maxSeconds: settings.humanDelayMaxSec },
     };
@@ -313,6 +314,9 @@ export async function runGatewayTick(deps = {}) {
       await setStatus(`${job.kind} failed: ${err.message}`, 'err');
     } finally {
       executing = false;
+      if (!deps.claimJob) {
+        setTimeout(() => void runGatewayTick(), 1500);
+      }
     }
   } catch (err) {
     await setStatus(`Gateway check: ${err.message}`, 'warn');

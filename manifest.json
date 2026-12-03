@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Story Studio Extension",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Unified Story Studio worker & generator for Google Flow (Image & Video) and TTS.",
   "permissions": [
     "alarms",
