@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.1
+- Clamp panel and grid widths for narrow 320px–360px side-panel viewports with zero horizontal clipping.
+
 ## 1.1.0
 - Refactored side panel UI/UX: segmented Image / Video / Audio mode switcher, bespoke provider icons (Google Flow, OpenAI, AI Studio, Leonardo, Fish Audio, ElevenLabs), Auto tab detection vs manual provider selection, Settings drawer, and clean collapsible activity tray.
 
