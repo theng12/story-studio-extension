@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.4
+- Download generated Flow image URLs in the extension service worker with `credentials: 'omit'` to avoid CORS `Failed to fetch` on wildcard `flow-content.google` responses.
+
 ## 1.0.3
 - Load persisted `unifiedControlRevision` in `getSettings()` and bump `observedAt` when Gateway updates `control.revision` so `claim` uses the acknowledged revision immediately.
 

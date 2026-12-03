@@ -128,6 +128,26 @@ export async function retryPendingDeliveries(settings, deps = {}) {
   }
 }
 
+async function fetchImageBytes(imageUrl) {
+  const parsed = new URL(String(imageUrl || ''));
+  const hostOk =
+    parsed.hostname === 'flow-content.google' ||
+    parsed.hostname.endsWith('.flow-content.google') ||
+    parsed.hostname.endsWith('.googleusercontent.com');
+  if (parsed.protocol !== 'https:' || !hostOk) {
+    throw new Error('Flow returned an untrusted image URL.');
+  }
+  const res = await fetch(parsed.href, { credentials: 'omit', redirect: 'error' });
+  if (!res.ok) throw new Error(`Image download failed (${res.status}).`);
+  const contentType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
+  const buffer = await res.arrayBuffer();
+  if (!buffer.byteLength) throw new Error('Downloaded image was empty.');
+  return {
+    buffer,
+    mediaType: ['image/png', 'image/jpeg', 'image/webp'].includes(contentType) ? contentType : 'image/png',
+  };
+}
+
 async function fetchVideoBytes(tabId, projectId, mediaId, settings) {
   const { url } = await runFlow(tabId, 'getMedia', { projectId, mediaId }, settings);
   const parsed = new URL(String(url || ''));
@@ -164,6 +184,7 @@ async function executeFlowImageJob({ tab, projectId, job, settings }) {
     count: job.count || 1,
     imageInputs,
   }, settings);
+  if (out.imageUrl) return await fetchImageBytes(out.imageUrl);
   return { buffer: base64ToArrayBuffer(out.base64), mediaType: out.mime || 'image/png' };
 }
 
@@ -353,8 +374,12 @@ async function handleManualGenerate(msg) {
       aspectRatio: msg.aspectRatio || '16:9',
       imageInputs: refs,
     }, settings);
-    await addRecent({ kind: 'image', prompt: msg.prompt, dataUrl: `data:${out.mime};base64,${out.base64}`, ok: true });
-    return { ok: true, dataUrl: `data:${out.mime};base64,${out.base64}` };
+    const img = out.imageUrl
+      ? await fetchImageBytes(out.imageUrl)
+      : { buffer: base64ToArrayBuffer(out.base64), mediaType: out.mime || 'image/png' };
+    const dataUrl = `data:${img.mediaType};base64,${arrayBufferToBase64(img.buffer)}`;
+    await addRecent({ kind: 'image', prompt: msg.prompt, dataUrl, ok: true });
+    return { ok: true, dataUrl };
   }
   if (msg.type === 'manual:video') {
     const tab = await findOrOpenFlowTab();

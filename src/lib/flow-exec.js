@@ -224,15 +224,9 @@ export async function flowCommand(command) {
       const media = result?.[0]?.[0];
       const imageUrl = findUrl(media, 'https://flow-content.google/image/') || findUrl(media, 'https://');
       if (!imageUrl) throw new Error('Flow returned no image URL.');
-      const res = await fetch(imageUrl, { credentials: 'include' });
-      if (!res.ok) throw new Error(`Image download failed (${res.status}).`);
-      const contentType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
-      const buffer = await res.arrayBuffer();
-      if (!buffer.byteLength) throw new Error('Downloaded image was empty.');
       const dims = Array.isArray(media?.[8]) ? media[8] : [];
       return {
-        base64: bufToBase64(buffer),
-        mime: ['image/png', 'image/jpeg', 'image/webp'].includes(contentType) ? contentType : 'image/png',
+        imageUrl,
         mediaId: typeof media?.[0] === 'string' ? media[0] : undefined,
         seed,
         width: dims[0],
