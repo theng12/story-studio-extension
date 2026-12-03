@@ -18,6 +18,8 @@ export const DEFAULTS = Object.freeze({
   gatewayWorkerId: '',
   gatewayKind: 'all',
   flowProjectId: '',
+  activeMode: 'image',
+  providers: { image: 'auto', video: 'auto', audio: 'auto' },
   humanDelayMinSec: 2,
   humanDelayMaxSec: 5,
   rpcIds: { ...FLOW_RPC_DEFAULTS },
@@ -42,6 +44,15 @@ export function normalizeRpcIds(value) {
   return out;
 }
 
+export function normalizeProviders(raw = {}) {
+  const pick = (mode, valid) => (valid.includes(raw?.[mode]) ? raw[mode] : 'auto');
+  return {
+    image: pick('image', ['auto', 'flow', 'openai', 'aistudio', 'leonardo']),
+    video: pick('video', ['auto', 'flow']),
+    audio: pick('audio', ['auto', 'fish', 'elevenlabs_web']),
+  };
+}
+
 export function normalizeSettings(raw = {}, token = '') {
   const minDelay = Math.max(0, Math.min(3600, Number(raw.humanDelayMinSec ?? DEFAULTS.humanDelayMinSec) || 0));
   const maxDelay = Math.max(minDelay, Math.min(3600, Number(raw.humanDelayMaxSec ?? DEFAULTS.humanDelayMaxSec) || 0));
@@ -52,6 +63,8 @@ export function normalizeSettings(raw = {}, token = '') {
     gatewayKind: ['all', 'image', 'video', 'audio'].includes(raw.gatewayKind) ? raw.gatewayKind : 'all',
     gatewayToken: String(token || '').trim(),
     flowProjectId: normalizeFlowProjectId(raw.flowProjectId),
+    activeMode: ['image', 'video', 'audio'].includes(raw.activeMode) ? raw.activeMode : 'image',
+    providers: normalizeProviders(raw.providers),
     humanDelayMinSec: minDelay,
     humanDelayMaxSec: maxDelay,
     rpcIds: normalizeRpcIds(raw.rpcIds),

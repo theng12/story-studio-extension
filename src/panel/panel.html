@@ -9,141 +9,162 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="dot" id="status-dot"></span>
-      <div>
+      <div class="brand-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+          <path d="M5 7.5A2.5 2.5 0 0 1 7.5 5h9A2.5 2.5 0 0 1 19 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 16.5v-9Z" stroke="currentColor" stroke-width="1.8"/>
+          <path d="m9.5 14.5 2-2.5 2 2 2.5-3.5 2 4H8.5l1-0.01Z" fill="currentColor" opacity="0.85"/>
+          <circle cx="9.2" cy="9.2" r="1.2" fill="currentColor"/>
+        </svg>
+      </div>
+      <div class="brand-text">
         <div class="title">Story Studio</div>
-        <div class="subtitle" id="status-text">Checking Flow &amp; Gateway…</div>
+        <div class="status-line">
+          <span class="dot" id="status-dot"></span>
+          <span class="subtitle" id="status-text">Checking Flow &amp; Gateway…</span>
+        </div>
       </div>
     </div>
-    <label class="switch" title="Automatically run Gateway jobs (Image, Video, TTS)">
-      <input type="checkbox" id="gateway-auto" checked>
-      <span>Gateway Auto</span>
-    </label>
+
+    <div class="topbar-actions">
+      <label class="toggle" title="Automatically claim &amp; run Gateway jobs (Image, Video, TTS)">
+        <input type="checkbox" id="gateway-auto" checked>
+        <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        <span class="toggle-label">Auto</span>
+      </label>
+      <button class="icon-btn" id="btn-settings" type="button" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+        </svg>
+      </button>
+    </div>
   </header>
 
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="image" type="button">Image</button>
-    <button class="tab" data-tab="video" type="button">Video</button>
-    <button class="tab" data-tab="audio" type="button">Audio</button>
-    <button class="tab" data-tab="settings" type="button">Settings</button>
-  </nav>
+  <main class="main" id="view-studio">
+    <div class="mode-switch" role="tablist" aria-label="Generation mode">
+      <button class="mode-btn active" data-mode="image" type="button" role="tab" aria-selected="true">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+        <span>Image</span>
+      </button>
+      <button class="mode-btn" data-mode="video" type="button" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="15" height="14" rx="2.5"/><path d="m17 10 5-3v10l-5-3Z"/></svg>
+        <span>Video</span>
+      </button>
+      <button class="mode-btn" data-mode="audio" type="button" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M8 8v8M16 6v12M4 11v2M20 10v4"/></svg>
+        <span>Audio</span>
+      </button>
+    </div>
 
-  <main class="content">
-    <section class="pane active" id="pane-image">
-      <label class="field">
-        <span>Prompt</span>
-        <textarea id="img-prompt" rows="4" placeholder="Describe the scene or character sheet…"></textarea>
-      </label>
-      <div class="row">
-        <label class="field">
-          <span>Model</span>
-          <select id="img-model">
-            <option value="BELUGA">Nano Banana 2.1</option>
-            <option value="HARBOR_SEAL">Nano Banana 2 Lite</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>Aspect</span>
-          <select id="img-aspect">
-            <option value="16:9">16:9</option>
-            <option value="9:16">9:16</option>
-          </select>
-        </label>
+    <section class="card provider-card">
+      <div class="section-head">
+        <span class="section-label">Provider</span>
+        <button class="link-pill" id="provider-open-btn" type="button" hidden></button>
       </div>
-      <label class="field">
-        <span>Reference images (optional, up to 4)</span>
-        <input id="img-refs" type="file" accept="image/png,image/jpeg,image/webp" multiple>
-      </label>
-      <button class="primary" id="img-run" type="button">Generate Image</button>
-      <div id="img-preview" class="preview"></div>
+      <div class="provider-strip" id="provider-strip" role="radiogroup" aria-label="Provider"></div>
     </section>
 
-    <section class="pane" id="pane-video">
-      <label class="field">
-        <span>Motion prompt</span>
-        <textarea id="vid-prompt" rows="4" placeholder="Describe the camera movement and action…"></textarea>
-      </label>
-      <div class="row">
+    <section class="card workspace-card">
+      <!-- Image + Video fields -->
+      <div class="mode-fields" id="fields-visual">
         <label class="field">
-          <span>Model</span>
-          <select id="vid-model">
-            <option value="macaron_cookie_r2v_3s">Omni 1.2 Flash · 3s (Image)</option>
-            <option value="macaron_cookie_t2v_4s">Omni 1.2 Flash · 4s (Text)</option>
-            <option value="abra_r2v_10s">Omni Flash · 10s (Image)</option>
-            <option value="abra_t2v_8s">Omni Flash · 8s (Text)</option>
-            <option value="veo_3_1_t2v_lite">Veo 3.1 - Lite · 8s (Text)</option>
-          </select>
+          <span id="visual-prompt-label">Prompt</span>
+          <textarea id="visual-prompt" rows="4" placeholder="Describe the scene or character sheet…"></textarea>
         </label>
-        <label class="field">
-          <span>Aspect</span>
-          <select id="vid-aspect">
-            <option value="16:9">16:9</option>
-          </select>
-        </label>
-      </div>
-      <label class="field">
-        <span>Reference / Start image (for Image → Video)</span>
-        <input id="vid-refs" type="file" accept="image/png,image/jpeg,image/webp" multiple>
-      </label>
-      <button class="primary" id="vid-run" type="button">Generate Video</button>
-    </section>
 
-    <section class="pane" id="pane-audio">
-      <label class="field">
-        <span>Narration script</span>
-        <textarea id="aud-text" rows="4" placeholder="Enter narration line…"></textarea>
-      </label>
-      <div class="row">
+        <div class="field-grid">
+          <label class="field">
+            <span>Model</span>
+            <select id="visual-model"></select>
+          </label>
+          <label class="field aspect-col">
+            <span>Aspect</span>
+            <select id="visual-aspect"></select>
+          </label>
+        </div>
+
+        <div class="field">
+          <span id="visual-ref-label">References (optional)</span>
+          <div class="ref-picker">
+            <input id="visual-refs" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+            <button class="attach-btn" id="visual-attach-btn" type="button">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              <span>Attach image</span>
+            </button>
+            <div class="chip-list" id="visual-ref-chips"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Audio fields -->
+      <div class="mode-fields" id="fields-audio" hidden>
         <label class="field">
-          <span>Provider</span>
-          <select id="aud-provider">
-            <option value="elevenlabs_web">ElevenLabs Web</option>
-            <option value="fish">fish.audio</option>
-          </select>
+          <span>Narration script</span>
+          <textarea id="audio-text" rows="4" placeholder="Enter narration script…"></textarea>
         </label>
         <label class="field">
           <span>Voice ID</span>
-          <input id="aud-voice" type="text" placeholder="Voice identifier">
+          <input id="audio-voice" type="text" placeholder="Optional voice identifier (uses active page voice if blank)">
         </label>
       </div>
-      <button class="primary" id="aud-run" type="button">Generate Audio</button>
+
+      <p class="inline-note" id="provider-note" hidden></p>
+      <button class="primary-btn" id="run-btn" type="button">Generate Image</button>
+      <div class="result-area" id="result-area" hidden></div>
     </section>
 
-    <section class="pane" id="pane-settings">
+    <details class="recent-tray" id="recent-tray" hidden>
+      <summary>Recent activity (<span id="recent-count">0</span>)</summary>
+      <ul class="recent-list" id="recent-list"></ul>
+    </details>
+  </main>
+
+  <main class="main" id="view-settings" hidden>
+    <div class="settings-head">
+      <button class="back-btn" id="btn-back" type="button">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        <span>Back</span>
+      </button>
+      <span class="settings-title">Connection Settings</span>
+    </div>
+
+    <section class="card workspace-card">
       <label class="field">
         <span>Gateway URL</span>
         <input id="cfg-url" type="url" placeholder="http://127.0.0.1:8787">
       </label>
       <label class="field">
         <span>Worker Token</span>
-        <input id="cfg-token" type="password" placeholder="Paste unified worker token…">
+        <input id="cfg-token" type="password" placeholder="Paste unified worker token (optional if seeded)">
       </label>
-      <div class="row">
-        <button class="primary" id="cfg-save" type="button">Save &amp; Test</button>
-        <button id="cfg-tick" type="button">Sync Now</button>
+      <div class="btn-row">
+        <button class="primary-btn" id="cfg-save" type="button">Save &amp; Test</button>
+        <button class="ghost-btn" id="cfg-tick" type="button">Sync</button>
       </div>
-      <p class="hint" id="cfg-msg"></p>
+      <p class="inline-note" id="cfg-msg" hidden></p>
+
       <details class="advanced">
         <summary>Advanced</summary>
-        <label class="field">
-          <span>Flow Project ID override (optional)</span>
-          <input id="cfg-project" type="text" placeholder="Auto-detected from active Flow tab">
-        </label>
-        <div class="row">
+        <div class="advanced-body">
           <label class="field">
-            <span>Min delay (s)</span>
-            <input id="cfg-min-delay" type="number" min="0" max="3600">
+            <span>Flow Project ID override</span>
+            <input id="cfg-project" type="text" placeholder="Auto-detected from active Flow tab">
           </label>
-          <label class="field">
-            <span>Max delay (s)</span>
-            <input id="cfg-max-delay" type="number" min="0" max="3600">
-          </label>
+          <div class="field-grid">
+            <label class="field">
+              <span>Min delay (s)</span>
+              <input id="cfg-min-delay" type="number" min="0" max="3600">
+            </label>
+            <label class="field">
+              <span>Max delay (s)</span>
+              <input id="cfg-max-delay" type="number" min="0" max="3600">
+            </label>
+          </div>
         </div>
       </details>
     </section>
   </main>
 
-  <footer class="footer" id="recent-list"></footer>
   <script type="module" src="panel.js"></script>
 </body>
 </html>

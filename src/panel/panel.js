@@ -1,10 +1,33 @@
+import { PROVIDERS, findProvider, resolveProvider } from '../lib/providers.js';
+
 const $ = (id) => document.getElementById(id);
 
+const PROVIDER_ICONS = {
+  auto: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>`,
+  flow: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none"><path d="M4 15c2.5-5.5 6.5-8 10-8 2.5 0 4 1.4 4 3.4 0 2.3-2 3.8-4.5 3.8-1.7 0-2.8-.7-3.4-1.8-.9 1.9-2.8 3.6-6.1 2.6Z" fill="#5CA4FF"/><circle cx="17.5" cy="6.5" r="2.2" fill="#34D399"/></svg>`,
+  openai: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#E5E7EB" stroke-width="1.7"><path d="M12 3.5a4.2 4.2 0 0 1 3.7 2.2 4.2 4.2 0 0 1 4.1 6.1 4.2 4.2 0 0 1-1.6 5.6 4.2 4.2 0 0 1-6.2 2.9 4.2 4.2 0 0 1-5.8-2.4 4.2 4.2 0 0 1-1.8-5.7A4.2 4.2 0 0 1 8.3 5.7 4.2 4.2 0 0 1 12 3.5Z"/><circle cx="12" cy="12" r="2.3"/></svg>`,
+  aistudio: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none"><path d="M12 2.5c.8 5 4.5 8.7 9.5 9.5-5 .8-8.7 4.5-9.5 9.5-.8-5-4.5-8.7-9.5-9.5 5-.8 8.7-4.5 9.5-9.5Z" fill="#8AB4F8"/></svg>`,
+  leonardo: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none"><path d="M12 3.5c4.7 0 8.5 3.4 8.5 7.6 0 2.6-1.8 4.2-4.2 4.2h-1.6c-.9 0-1.5.6-1.5 1.4 0 .6.3 1.1.3 1.7 0 1.2-1 2.1-2.5 2.1-4.3 0-7.5-3.6-7.5-8.2C3.5 7.2 7.2 3.5 12 3.5Z" stroke="#C084FC" stroke-width="1.8"/><circle cx="8.5" cy="10.5" r="1.2" fill="#F472B6"/><circle cx="12" cy="8.2" r="1.2" fill="#FBBF24"/><circle cx="15.5" cy="10.5" r="1.2" fill="#60A5FA"/></svg>`,
+  fish: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none"><path d="M3 12c3.5-4.2 8-5.5 12.5-3.2L20 6v12l-4.5-2.8C11 17.5 6.5 16.2 3 12Z" fill="#38BDF8" opacity="0.9"/><circle cx="7.5" cy="11.2" r="1.1" fill="#0B1220"/></svg>`,
+  elevenlabs_web: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none"><rect x="7" y="4.5" width="3.5" height="15" rx="1.2" fill="#F3F4F6"/><rect x="13.5" y="4.5" width="3.5" height="15" rx="1.2" fill="#F3F4F6"/></svg>`,
+};
+
+const state = {
+  activeMode: 'image',
+  selectedProviders: { image: 'auto', video: 'auto', audio: 'auto' },
+  openSet: new Set(),
+  detected: { image: 'flow', video: 'flow', audio: 'fish' },
+  attachedRefs: [],
+};
+
 async function send(msg) {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+    return null;
+  }
   return chrome.runtime.sendMessage(msg);
 }
 
-async function readFilesAsRefs(fileList) {
+async function filesToRefs(fileList) {
   const files = Array.from(fileList || []).slice(0, 4);
   const refs = [];
   for (const file of files) {
@@ -19,50 +42,327 @@ async function readFilesAsRefs(fileList) {
   return refs;
 }
 
+function showNote(el, text, tone = '') {
+  if (!el) return;
+  if (!text) {
+    el.hidden = true;
+    el.textContent = '';
+    el.className = 'inline-note';
+    return;
+  }
+  el.hidden = false;
+  el.textContent = text;
+  el.className = `inline-note${tone ? ` ${tone}` : ''}`;
+}
+
+function resolvedCurrentProvider() {
+  const mode = state.activeMode;
+  const pick = state.selectedProviders[mode] || 'auto';
+  const resolvedId = resolveProvider(mode, pick, state.detected);
+  return {
+    pick,
+    resolvedId,
+    provider: findProvider(mode, resolvedId),
+  };
+}
+
+function renderRefChips() {
+  const host = $('visual-ref-chips');
+  host.replaceChildren();
+  state.attachedRefs.forEach((ref, idx) => {
+    const chip = document.createElement('span');
+    chip.className = 'ref-chip';
+    const name = document.createElement('span');
+    name.textContent = ref.name.length > 18 ? `${ref.name.slice(0, 15)}…` : ref.name;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '×';
+    remove.title = 'Remove';
+    remove.addEventListener('click', () => {
+      state.attachedRefs.splice(idx, 1);
+      renderRefChips();
+    });
+    chip.append(name, remove);
+    host.append(chip);
+  });
+}
+
+function renderProviders() {
+  const mode = state.activeMode;
+  const list = PROVIDERS[mode] || [];
+  const { pick, resolvedId, provider } = resolvedCurrentProvider();
+  const strip = $('provider-strip');
+  strip.replaceChildren();
+
+  const makeChip = ({ id, label, iconKey, isActive, isOpen, autoLabel }) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `provider-pill${isActive ? ' active' : ''}`;
+    btn.innerHTML = `<span class="provider-icon">${PROVIDER_ICONS[iconKey] || ''}</span><span>${label}</span>`;
+    if (autoLabel) {
+      const sub = document.createElement('span');
+      sub.className = 'provider-badge';
+      sub.textContent = `· ${autoLabel}`;
+      btn.append(sub);
+    } else if (isOpen) {
+      const dot = document.createElement('span');
+      dot.className = 'live-dot';
+      dot.title = 'Tab open';
+      btn.append(dot);
+    }
+    btn.addEventListener('click', async () => {
+      state.selectedProviders[mode] = id;
+      renderWorkspace();
+      await send({ type: 'settings:save', patch: { providers: state.selectedProviders } });
+    });
+    return btn;
+  };
+
+  const detectedProvider = findProvider(mode, state.detected[mode]);
+  strip.append(
+    makeChip({
+      id: 'auto',
+      label: 'Auto',
+      iconKey: 'auto',
+      isActive: pick === 'auto',
+      autoLabel: detectedProvider?.shortName || 'Flow',
+    })
+  );
+
+  for (const item of list) {
+    strip.append(
+      makeChip({
+        id: item.id,
+        label: item.shortName,
+        iconKey: item.id,
+        isActive: pick === item.id,
+        isOpen: state.openSet.has(item.id),
+      })
+    );
+  }
+
+  const openBtn = $('provider-open-btn');
+  if (provider && !state.openSet.has(resolvedId)) {
+    openBtn.hidden = false;
+    openBtn.textContent = `Open ${provider.shortName} ↗`;
+    openBtn.onclick = () => void send({ type: 'provider:open', url: provider.url });
+  } else if (provider && state.openSet.has(resolvedId)) {
+    openBtn.hidden = false;
+    openBtn.textContent = `Switch to ${provider.shortName} ↗`;
+    openBtn.onclick = () => void send({ type: 'provider:open', url: provider.url });
+  } else {
+    openBtn.hidden = true;
+  }
+}
+
+function renderWorkspace() {
+  const mode = state.activeMode;
+  for (const btn of document.querySelectorAll('.mode-btn')) {
+    const active = btn.dataset.mode === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+
+  renderProviders();
+
+  const { provider } = resolvedCurrentProvider();
+  const isAudio = mode === 'audio';
+  $('fields-visual').hidden = isAudio;
+  $('fields-audio').hidden = !isAudio;
+
+  if (!isAudio && provider) {
+    $('visual-prompt-label').textContent = mode === 'video' ? 'Motion prompt' : 'Prompt';
+    $('visual-prompt').placeholder = mode === 'video'
+      ? 'Describe camera motion and action…'
+      : 'Describe the scene or character turnaround…';
+    $('visual-ref-label').textContent = mode === 'video'
+      ? 'Start / reference image'
+      : 'Reference images (optional, up to 4)';
+
+    const modelSelect = $('visual-model');
+    const prevModel = modelSelect.value;
+    modelSelect.replaceChildren();
+    for (const m of provider.models || []) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      modelSelect.append(opt);
+    }
+    if ([...modelSelect.options].some((o) => o.value === prevModel)) {
+      modelSelect.value = prevModel;
+    }
+
+    const aspectSelect = $('visual-aspect');
+    const prevAspect = aspectSelect.value;
+    aspectSelect.replaceChildren();
+    for (const r of provider.aspects || ['16:9']) {
+      const opt = document.createElement('option');
+      opt.value = r;
+      opt.textContent = r;
+      aspectSelect.append(opt);
+    }
+    if ([...aspectSelect.options].some((o) => o.value === prevAspect)) {
+      aspectSelect.value = prevAspect;
+    }
+  }
+
+  const runBtn = $('run-btn');
+  if (mode === 'image') runBtn.textContent = provider?.direct ? 'Generate Image' : `Open ${provider?.shortName || 'Provider'} ↗`;
+  else if (mode === 'video') runBtn.textContent = 'Generate Video';
+  else runBtn.textContent = 'Generate Audio';
+
+  if (mode === 'image' && provider && !provider.direct) {
+    showNote($('provider-note'), `${provider.name} runs inside its web tab; switch to Google Flow for direct gateway/panel generation.`);
+  } else {
+    showNote($('provider-note'), '');
+  }
+}
+
 function renderState(res) {
   if (!res?.ok) return;
-  const { settings, flow, status, recent, retainedCount } = res;
+  const { settings, flow, providers, status, recent, retainedCount } = res;
   $('gateway-auto').checked = settings.gatewayAuto !== false;
   $('status-dot').className = `dot ${status.level || 'info'}`;
-  const credits = flow.credits != null ? ` · ${flow.credits} cr` : '';
+  const credits = flow.credits != null ? ` · ${flow.credits.toLocaleString()} cr` : '';
   const held = retainedCount ? ` · ${retainedCount} retrying` : '';
   $('status-text').textContent = `${status.text || 'Ready'}${credits}${held}`;
+
+  if (settings.activeMode && ['image', 'video', 'audio'].includes(settings.activeMode)) {
+    state.activeMode = settings.activeMode;
+  }
+  if (settings.providers) {
+    state.selectedProviders = { ...state.selectedProviders, ...settings.providers };
+  }
+  if (providers?.open) state.openSet = new Set(providers.open);
+  if (providers?.detected) state.detected = { ...state.detected, ...providers.detected };
 
   if (document.activeElement !== $('cfg-url')) $('cfg-url').value = settings.gatewayUrl || '';
   if (document.activeElement !== $('cfg-project')) $('cfg-project').value = settings.flowProjectId || '';
   if (document.activeElement !== $('cfg-min-delay')) $('cfg-min-delay').value = settings.humanDelayMinSec ?? 2;
   if (document.activeElement !== $('cfg-max-delay')) $('cfg-max-delay').value = settings.humanDelayMaxSec ?? 5;
 
+  const tray = $('recent-tray');
   const list = $('recent-list');
   if (recent?.length) {
-    list.textContent = `Recent: ${recent.slice(0, 3).map((r) => `[${r.kind}] ${String(r.prompt || '').slice(0, 32)}`).join(' · ')}`;
+    tray.hidden = false;
+    $('recent-count').textContent = String(recent.length);
+    list.replaceChildren();
+    for (const entry of recent.slice(0, 4)) {
+      const li = document.createElement('li');
+      const tag = document.createElement('span');
+      tag.className = 'recent-tag';
+      tag.textContent = entry.kind || 'job';
+      const txt = document.createElement('span');
+      txt.className = 'recent-prompt';
+      txt.textContent = String(entry.prompt || '');
+      li.append(tag, txt);
+      list.append(li);
+    }
   } else {
-    list.textContent = '';
+    tray.hidden = true;
   }
+
+  renderWorkspace();
 }
 
 async function refresh() {
   const res = await send({ type: 'panel:state' }).catch(() => null);
-  renderState(res);
+  if (res?.ok) renderState(res);
+  else renderWorkspace();
 }
 
-for (const btn of document.querySelectorAll('.tab')) {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
-    document.querySelectorAll('.pane').forEach((p) => p.classList.remove('active'));
-    btn.classList.add('active');
-    $(`pane-${btn.dataset.tab}`)?.classList.add('active');
+for (const btn of document.querySelectorAll('.mode-btn')) {
+  btn.addEventListener('click', async () => {
+    state.activeMode = btn.dataset.mode;
+    $('result-area').hidden = true;
+    renderWorkspace();
+    await send({ type: 'settings:save', patch: { activeMode: state.activeMode } });
   });
 }
+
+$('btn-settings').addEventListener('click', () => {
+  $('view-studio').hidden = true;
+  $('view-settings').hidden = false;
+});
+
+$('btn-back').addEventListener('click', () => {
+  $('view-settings').hidden = true;
+  $('view-studio').hidden = false;
+});
 
 $('gateway-auto').addEventListener('change', async (e) => {
   await send({ type: 'settings:save', patch: { gatewayAuto: e.target.checked } });
   await refresh();
 });
 
+$('visual-attach-btn').addEventListener('click', () => $('visual-refs').click());
+$('visual-refs').addEventListener('change', async (e) => {
+  const added = await filesToRefs(e.target.files);
+  state.attachedRefs = [...state.attachedRefs, ...added].slice(0, 4);
+  e.target.value = '';
+  renderRefChips();
+});
+
+$('run-btn').addEventListener('click', async () => {
+  const mode = state.activeMode;
+  const { resolvedId, provider } = resolvedCurrentProvider();
+  if (mode === 'image' && provider && !provider.direct) {
+    await send({ type: 'provider:open', url: provider.url });
+    return;
+  }
+
+  const btn = $('run-btn');
+  const resultArea = $('result-area');
+  btn.disabled = true;
+  resultArea.hidden = true;
+  showNote($('provider-note'), `Running ${mode} via ${provider?.name || resolvedId}…`);
+
+  try {
+    if (mode === 'image') {
+      const res = await send({
+        type: 'manual:image',
+        provider: resolvedId,
+        prompt: $('visual-prompt').value,
+        modelId: $('visual-model').value,
+        aspectRatio: $('visual-aspect').value,
+        references: state.attachedRefs,
+      });
+      if (!res?.ok) throw new Error(res?.error || 'Image generation failed');
+      resultArea.hidden = false;
+      resultArea.innerHTML = `<img src="${res.dataUrl}" alt="Generated image">`;
+      showNote($('provider-note'), 'Image ready.', 'ok');
+    } else if (mode === 'video') {
+      const res = await send({
+        type: 'manual:video',
+        provider: resolvedId,
+        prompt: $('visual-prompt').value,
+        modelKey: $('visual-model').value,
+        aspectRatio: $('visual-aspect').value,
+        references: state.attachedRefs,
+      });
+      if (!res?.ok) throw new Error(res?.error || 'Video generation failed');
+      showNote($('provider-note'), 'Video downloaded to StoryStudio folder.', 'ok');
+    } else {
+      const res = await send({
+        type: 'manual:audio',
+        provider: resolvedId,
+        voice: $('audio-voice').value,
+        text: $('audio-text').value,
+      });
+      if (!res?.ok) throw new Error(res?.error || 'Audio downloaded to StoryStudio folder.');
+      showNote($('provider-note'), 'Audio downloaded to StoryStudio folder.', 'ok');
+    }
+    await refresh();
+  } catch (err) {
+    showNote($('provider-note'), err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 $('cfg-save').addEventListener('click', async () => {
   $('cfg-save').disabled = true;
-  $('cfg-msg').textContent = 'Testing connection…';
+  showNote($('cfg-msg'), 'Testing connection…');
   try {
     const patch = {
       gatewayUrl: $('cfg-url').value.trim(),
@@ -75,10 +375,10 @@ $('cfg-save').addEventListener('click', async () => {
     const res = await send({ type: 'settings:save', patch });
     if (!res?.ok) throw new Error(res?.error || 'Could not save');
     $('cfg-token').value = '';
-    $('cfg-msg').textContent = res.health ? `Connected as ${res.health.workerId} (${res.health.kind})` : 'Saved.';
+    showNote($('cfg-msg'), res.health ? `Connected as ${res.health.workerId} (${res.health.kind})` : 'Saved.', 'ok');
     await refresh();
   } catch (err) {
-    $('cfg-msg').textContent = err.message;
+    showNote($('cfg-msg'), err.message, 'err');
   } finally {
     $('cfg-save').disabled = false;
   }
@@ -87,65 +387,6 @@ $('cfg-save').addEventListener('click', async () => {
 $('cfg-tick').addEventListener('click', async () => {
   await send({ type: 'gateway:tick' });
   await refresh();
-});
-
-$('img-run').addEventListener('click', async () => {
-  $('img-run').disabled = true;
-  try {
-    const refs = await readFilesAsRefs($('img-refs').files);
-    const res = await send({
-      type: 'manual:image',
-      prompt: $('img-prompt').value,
-      modelId: $('img-model').value,
-      aspectRatio: $('img-aspect').value,
-      references: refs,
-    });
-    if (!res?.ok) throw new Error(res?.error || 'Generation failed');
-    $('img-preview').innerHTML = `<img src="${res.dataUrl}" alt="Generated image">`;
-    await refresh();
-  } catch (err) {
-    $('img-preview').textContent = err.message;
-  } finally {
-    $('img-run').disabled = false;
-  }
-});
-
-$('vid-run').addEventListener('click', async () => {
-  $('vid-run').disabled = true;
-  try {
-    const refs = await readFilesAsRefs($('vid-refs').files);
-    const res = await send({
-      type: 'manual:video',
-      prompt: $('vid-prompt').value,
-      modelKey: $('vid-model').value,
-      aspectRatio: $('vid-aspect').value,
-      references: refs,
-    });
-    if (!res?.ok) throw new Error(res?.error || 'Video generation failed');
-    await refresh();
-  } catch (err) {
-    $('status-text').textContent = err.message;
-  } finally {
-    $('vid-run').disabled = false;
-  }
-});
-
-$('aud-run').addEventListener('click', async () => {
-  $('aud-run').disabled = true;
-  try {
-    const res = await send({
-      type: 'manual:audio',
-      provider: $('aud-provider').value,
-      voice: $('aud-voice').value,
-      text: $('aud-text').value,
-    });
-    if (!res?.ok) throw new Error(res?.error || 'Audio generation failed');
-    await refresh();
-  } catch (err) {
-    $('status-text').textContent = err.message;
-  } finally {
-    $('aud-run').disabled = false;
-  }
 });
 
 void refresh();

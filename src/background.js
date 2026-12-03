@@ -1,5 +1,6 @@
 import { getSettings, saveSettings, FLOW_WORKSPACE_URL } from './lib/config.js';
 import { buildUnifiedInventory, quoteForJob, resolveImageModelKey } from './lib/catalog.js';
+import { detectOpenProviders } from './lib/providers.js';
 import { selectPreferredFlowTab, projectIdFromUrl } from './lib/flow-tabs.js';
 import { flowCommand } from './lib/flow-exec.js';
 import { claimJob, reportFailure, reportProgress, reportResult, reportTelemetry, testGateway } from './lib/gateway-client.js';
@@ -356,9 +357,28 @@ export async function runGatewayTick(deps = {}) {
   }
 }
 
+async function openOrFocusProviderTab(targetUrl) {
+  const url = new URL(String(targetUrl || ''));
+  if (url.protocol !== 'https:') throw new Error('Provider URL must use HTTPS.');
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  const hit = tabs.find((t) => typeof t.url === 'string' && t.url.startsWith(url.origin));
+  if (hit) {
+    await chrome.tabs.update(hit.id, { active: true });
+    if (hit.windowId !== undefined) {
+      await chrome.windows?.update?.(hit.windowId, { focused: true }).catch(() => {});
+    }
+    return { ok: true, tabId: hit.id, focused: true };
+  }
+  const created = await chrome.tabs.create({ url: url.href, active: true });
+  return { ok: true, tabId: created.id, created: true };
+}
+
 async function handleManualGenerate(msg) {
   const settings = await getSettings();
   if (msg.type === 'manual:image') {
+    if (msg.provider && msg.provider !== 'flow') {
+      throw new Error('Direct browser generation runs on Google Flow. Pick Google Flow or open the provider tab.');
+    }
     const tab = await findOrOpenFlowTab();
     const projectId = settings.flowProjectId || projectIdFromUrl(tab.url);
     if (!projectId) throw new Error('Open a Google Flow /project/ tab first.');
@@ -446,9 +466,13 @@ export function registerExtensionListeners() {
     if (msg?.type === 'panel:state') {
       reply((async () => {
         const settings = await getSettings();
-        const inspected = await inspectFlowWorkerState(settings);
-        const local = await chrome.storage.local.get([STATUS_KEY, RECENT_KEY]).catch(() => ({}));
-        const retained = await listArtifacts().catch(() => []);
+        const [inspected, allTabs, local, retained] = await Promise.all([
+          inspectFlowWorkerState(settings),
+          chrome.tabs.query({}).catch(() => []),
+          chrome.storage.local.get([STATUS_KEY, RECENT_KEY]).catch(() => ({})),
+          listArtifacts().catch(() => []),
+        ]);
+        const { open, detectedByMode } = detectOpenProviders(allTabs);
         return {
           ok: true,
           settings: { ...settings, hasToken: !!settings.gatewayToken },
@@ -458,11 +482,16 @@ export function registerExtensionListeners() {
             credits: inspected.account?.balance?.value ?? null,
             reason: inspected.reason,
           },
+          providers: { open: [...open], detected: detectedByMode },
           status: local[STATUS_KEY] || { text: 'Ready', level: 'info' },
           recent: local[RECENT_KEY] || [],
           retainedCount: retained.length,
         };
       })());
+      return true;
+    }
+    if (msg?.type === 'provider:open') {
+      reply(openOrFocusProviderTab(msg.url));
       return true;
     }
     if (msg?.type === 'settings:save') {

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { selectPreferredFlowTab, projectIdFromUrl } from '../src/lib/flow-tabs.js';
 import { buildUnifiedInventory, quoteForJob } from '../src/lib/catalog.js';
+import { detectOpenProviders, resolveProvider } from '../src/lib/providers.js';
 import { runGatewayTick } from '../src/background.js';
 
 function memoryStorage(initial = {}) {
@@ -123,4 +124,24 @@ test('runGatewayTick auto-delivers retained artifacts and executes image & video
     assert.deepEqual(delivered, ['retained_1', 'job_img_1']);
     assert.equal(rows.size, 0);
   });
+});
+
+test('detectOpenProviders prefers active tab and resolveProvider honors auto vs manual pick', () => {
+  const tabs = [
+    { active: false, url: 'https://flow.google.com/project/4016f7a3-efe5-49e5-b09a-106b6549bd95' },
+    { active: true, url: 'https://chatgpt.com/' },
+    { active: false, url: 'https://elevenlabs.io/app/speech-synthesis' },
+  ];
+  const { open, detectedByMode } = detectOpenProviders(tabs);
+  assert.equal(open.has('flow'), true);
+  assert.equal(open.has('openai'), true);
+  assert.equal(open.has('elevenlabs_web'), true);
+  assert.equal(detectedByMode.image, 'openai');
+  assert.equal(detectedByMode.video, 'flow');
+  assert.equal(detectedByMode.audio, 'elevenlabs_web');
+
+  assert.equal(resolveProvider('image', 'auto', detectedByMode), 'openai');
+  assert.equal(resolveProvider('image', 'flow', detectedByMode), 'flow');
+  assert.equal(resolveProvider('audio', 'auto', detectedByMode), 'elevenlabs_web');
+  assert.equal(resolveProvider('audio', 'fish', detectedByMode), 'fish');
 });

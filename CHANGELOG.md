@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.0
+- Refactored side panel UI/UX: segmented Image / Video / Audio mode switcher, bespoke provider icons (Google Flow, OpenAI, AI Studio, Leonardo, Fish Audio, ElevenLabs), Auto tab detection vs manual provider selection, Settings drawer, and clean collapsible activity tray.
+
 ## 1.0.4
 - Download generated Flow image URLs in the extension service worker with `credentials: 'omit'` to avoid CORS `Failed to fetch` on wildcard `flow-content.google` responses.
 
