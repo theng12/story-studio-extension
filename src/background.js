@@ -238,17 +238,20 @@ export async function runGatewayTick(deps = {}) {
     }
     await retryPendingDeliveries(settings, deps);
     const inspected = await (deps.inspectFlowWorkerState || inspectFlowWorkerState)(settings);
-    const observedAt = new Date().toISOString();
-    const stateAccount = inspected.account || {
-      schema: 1,
-      provider: 'flow',
-      accountId: 'flow_unready',
-      source: 'unified.worker',
-      observedAt,
-      connection: inspected.tab ? 'connected' : 'disconnected',
-      signIn: 'signed_out',
-      readiness: 'not_ready',
-    };
+    const observedMs = Date.now() - 50;
+    const observedAt = new Date(observedMs).toISOString();
+    const stateAccount = inspected.account
+      ? { ...inspected.account, observedAt }
+      : {
+          schema: 1,
+          provider: 'flow',
+          accountId: 'flow_unready',
+          source: 'unified.worker',
+          observedAt,
+          connection: inspected.tab ? 'connected' : 'disconnected',
+          signIn: 'signed_out',
+          readiness: 'not_ready',
+        };
     const workerStateFields = {
       ...stateAccount,
       activity: 'idle',
@@ -270,8 +273,15 @@ export async function runGatewayTick(deps = {}) {
     if (tel?.control?.revision && tel.control.revision !== settings.controlRevision) {
       settings.controlRevision = tel.control.revision;
       await chrome.storage.local.set({ unifiedControlRevision: tel.control.revision }).catch(() => {});
+      const bumpObservedAt = new Date(Math.max(Date.now(), observedMs + 5)).toISOString();
       telemetry.state.controlRevision = tel.control.revision;
-      if (accountPayload) accountPayload.controlRevision = tel.control.revision;
+      telemetry.state.observedAt = bumpObservedAt;
+      if (telemetry.state.nextEligibleAt) telemetry.state.nextEligibleAt = bumpObservedAt;
+      if (accountPayload) {
+        accountPayload.controlRevision = tel.control.revision;
+        accountPayload.observedAt = bumpObservedAt;
+        if (accountPayload.nextEligibleAt) accountPayload.nextEligibleAt = bumpObservedAt;
+      }
     }
     if (!inspected.account) {
       await setStatus(inspected.reason || 'Waiting for Flow workspace tab.', 'warn');

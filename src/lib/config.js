@@ -25,6 +25,7 @@ export const DEFAULTS = Object.freeze({
 
 const STORAGE_KEY = 'unifiedSettings';
 const TOKEN_KEY = 'unifiedGatewayToken';
+const REVISION_KEY = 'unifiedControlRevision';
 
 export function normalizeFlowProjectId(value) {
   const raw = String(value || '').trim();
@@ -60,9 +61,11 @@ export function normalizeSettings(raw = {}, token = '') {
 export async function getSettings() {
   const [syncData, localData] = await Promise.all([
     chrome.storage.sync.get(STORAGE_KEY).catch(() => ({})),
-    chrome.storage.local.get(TOKEN_KEY).catch(() => ({})),
+    chrome.storage.local.get([TOKEN_KEY, REVISION_KEY]).catch(() => ({})),
   ]);
-  return normalizeSettings(syncData?.[STORAGE_KEY] || {}, localData?.[TOKEN_KEY] || '');
+  const normalized = normalizeSettings(syncData?.[STORAGE_KEY] || {}, localData?.[TOKEN_KEY] || '');
+  normalized.controlRevision = localData?.[REVISION_KEY] || null;
+  return normalized;
 }
 
 export async function saveSettings(patch = {}) {
