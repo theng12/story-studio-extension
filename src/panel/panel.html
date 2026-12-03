@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Story Studio</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="status-dot"></span>
+      <div>
+        <div class="title">Story Studio</div>
+        <div class="subtitle" id="status-text">Checking Flow &amp; Gateway…</div>
+      </div>
+    </div>
+    <label class="switch" title="Automatically run Gateway jobs (Image, Video, TTS)">
+      <input type="checkbox" id="gateway-auto" checked>
+      <span>Gateway Auto</span>
+    </label>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="image" type="button">Image</button>
+    <button class="tab" data-tab="video" type="button">Video</button>
+    <button class="tab" data-tab="audio" type="button">Audio</button>
+    <button class="tab" data-tab="settings" type="button">Settings</button>
+  </nav>
+
+  <main class="content">
+    <section class="pane active" id="pane-image">
+      <label class="field">
+        <span>Prompt</span>
+        <textarea id="img-prompt" rows="4" placeholder="Describe the scene or character sheet…"></textarea>
+      </label>
+      <div class="row">
+        <label class="field">
+          <span>Model</span>
+          <select id="img-model">
+            <option value="BELUGA">Nano Banana 2.1</option>
+            <option value="HARBOR_SEAL">Nano Banana 2 Lite</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Aspect</span>
+          <select id="img-aspect">
+            <option value="16:9">16:9</option>
+            <option value="9:16">9:16</option>
+          </select>
+        </label>
+      </div>
+      <label class="field">
+        <span>Reference images (optional, up to 4)</span>
+        <input id="img-refs" type="file" accept="image/png,image/jpeg,image/webp" multiple>
+      </label>
+      <button class="primary" id="img-run" type="button">Generate Image</button>
+      <div id="img-preview" class="preview"></div>
+    </section>
+
+    <section class="pane" id="pane-video">
+      <label class="field">
+        <span>Motion prompt</span>
+        <textarea id="vid-prompt" rows="4" placeholder="Describe the camera movement and action…"></textarea>
+      </label>
+      <div class="row">
+        <label class="field">
+          <span>Model</span>
+          <select id="vid-model">
+            <option value="macaron_cookie_r2v_3s">Omni 1.2 Flash · 3s (Image)</option>
+            <option value="macaron_cookie_t2v_4s">Omni 1.2 Flash · 4s (Text)</option>
+            <option value="abra_r2v_10s">Omni Flash · 10s (Image)</option>
+            <option value="abra_t2v_8s">Omni Flash · 8s (Text)</option>
+            <option value="veo_3_1_t2v_lite">Veo 3.1 - Lite · 8s (Text)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Aspect</span>
+          <select id="vid-aspect">
+            <option value="16:9">16:9</option>
+          </select>
+        </label>
+      </div>
+      <label class="field">
+        <span>Reference / Start image (for Image → Video)</span>
+        <input id="vid-refs" type="file" accept="image/png,image/jpeg,image/webp" multiple>
+      </label>
+      <button class="primary" id="vid-run" type="button">Generate Video</button>
+    </section>
+
+    <section class="pane" id="pane-audio">
+      <label class="field">
+        <span>Narration script</span>
+        <textarea id="aud-text" rows="4" placeholder="Enter narration line…"></textarea>
+      </label>
+      <div class="row">
+        <label class="field">
+          <span>Provider</span>
+          <select id="aud-provider">
+            <option value="elevenlabs_web">ElevenLabs Web</option>
+            <option value="fish">fish.audio</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Voice ID</span>
+          <input id="aud-voice" type="text" placeholder="Voice identifier">
+        </label>
+      </div>
+      <button class="primary" id="aud-run" type="button">Generate Audio</button>
+    </section>
+
+    <section class="pane" id="pane-settings">
+      <label class="field">
+        <span>Gateway URL</span>
+        <input id="cfg-url" type="url" placeholder="http://127.0.0.1:8787">
+      </label>
+      <label class="field">
+        <span>Worker Token</span>
+        <input id="cfg-token" type="password" placeholder="Paste unified worker token…">
+      </label>
+      <div class="row">
+        <button class="primary" id="cfg-save" type="button">Save &amp; Test</button>
+        <button id="cfg-tick" type="button">Sync Now</button>
+      </div>
+      <p class="hint" id="cfg-msg"></p>
+      <details class="advanced">
+        <summary>Advanced</summary>
+        <label class="field">
+          <span>Flow Project ID override (optional)</span>
+          <input id="cfg-project" type="text" placeholder="Auto-detected from active Flow tab">
+        </label>
+        <div class="row">
+          <label class="field">
+            <span>Min delay (s)</span>
+            <input id="cfg-min-delay" type="number" min="0" max="3600">
+          </label>
+          <label class="field">
+            <span>Max delay (s)</span>
+            <input id="cfg-max-delay" type="number" min="0" max="3600">
+          </label>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <footer class="footer" id="recent-list"></footer>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>
