@@ -91,6 +91,48 @@ html, body {
   min-width: 0;
 }
 
+/* Expandable error/warning detail banner */
+.status-banner {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.status-banner[hidden] { display: none; }
+.status-banner.err {
+  background: rgba(242, 87, 87, 0.1);
+  border-bottom-color: rgba(242, 87, 87, 0.35);
+  color: #ffb3b3;
+}
+.status-banner.warn {
+  background: rgba(245, 165, 36, 0.1);
+  border-bottom-color: rgba(245, 165, 36, 0.35);
+  color: #ffd38a;
+}
+.status-banner-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.status-banner-summary::-webkit-details-marker { display: none; }
+.status-banner[open] .status-banner-chevron { transform: rotate(0deg); }
+.status-banner:not([open]) .status-banner-chevron { transform: rotate(-90deg); }
+.status-banner-chevron { transition: transform 0.14s ease; opacity: 0.8; }
+.status-banner-text {
+  margin-top: 5px;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
 .topbar-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
 /* Proper pill toggle switch */
@@ -470,6 +512,63 @@ textarea:focus, input:focus, select:focus {
 
 .btn-row { display: flex; gap: 8px; }
 .btn-row .primary-btn { flex: 1; }
+
+.pairing-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.pairing-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.status-badge,
+.worker-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-badge.ok {
+  color: #9cf2cf;
+  background: rgba(46, 204, 143, 0.12);
+  border-color: rgba(46, 204, 143, 0.4);
+}
+.worker-badge {
+  color: var(--text);
+  font-weight: 500;
+}
+.danger-ghost-btn {
+  border: 1px solid rgba(242, 87, 87, 0.4);
+  background: rgba(242, 87, 87, 0.08);
+  color: #ffb3b3;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.danger-ghost-btn:hover { background: rgba(242, 87, 87, 0.18); border-color: var(--err); }
+.danger-ghost-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.danger-ghost-btn[hidden],
+.worker-badge[hidden] { display: none; }
 
 .inline-note {
   margin: 0;

@@ -35,7 +35,18 @@ async function request(settings, path, { json, body, timeoutMs = 20000, idle = f
     });
     if (response.status === 204 && idle) return null;
     if (!response.ok) {
-      const error = new Error(`Gateway request failed (${response.status}).`);
+      let detail = '';
+      try {
+        const errBody = await response.json();
+        detail = errBody?.detail || errBody?.error || '';
+        if (errBody?.code && detail) detail = `${errBody.code}: ${detail}`;
+        else if (errBody?.code) detail = errBody.code;
+      } catch {
+        // Ignore non-JSON error bodies
+      }
+      const error = new Error(
+        detail ? `Gateway request failed (${response.status}): ${detail}` : `Gateway request failed (${response.status}).`
+      );
       error.status = response.status;
       throw error;
     }

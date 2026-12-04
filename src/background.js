@@ -1,6 +1,6 @@
-import { getSettings, saveSettings, FLOW_WORKSPACE_URL } from './lib/config.js';
-import { buildUnifiedInventory, quoteForJob, resolveImageModelKey, resolveOmniVideoKey } from './lib/catalog.js';
-import { detectOpenProviders } from './lib/providers.js';
+import { getSettings, saveSettings, normalizeSettings, FLOW_WORKSPACE_URL } from './lib/config.js';
+import { buildAudioInventory, buildUnifiedInventory, quoteForJob, resolveImageModelKey, resolveOmniVideoKey } from './lib/catalog.js';
+import { detectOpenProviders, findProvider } from './lib/providers.js';
 import { selectPreferredFlowTab, projectIdFromUrl } from './lib/flow-tabs.js';
 import { flowCommand } from './lib/flow-exec.js';
 import { claimJob, reportFailure, reportProgress, reportResult, reportTelemetry, testGateway } from './lib/gateway-client.js';
@@ -31,14 +31,47 @@ function arrayBufferToBase64(buf) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+function hasChromeStorageLocal() {
+  return typeof chrome !== 'undefined' && Boolean(chrome.storage?.local);
+}
+
+async function storageLocalSet(values) {
+  if (!hasChromeStorageLocal()) return;
+  await chrome.storage.local.set(values).catch(() => {});
+}
+
+async function storageLocalRemove(keys) {
+  if (!hasChromeStorageLocal() || !chrome.storage.local.remove) return;
+  await chrome.storage.local.remove(keys).catch(() => {});
+}
+
+function extensionVersion() {
+  return typeof chrome !== 'undefined' ? chrome.runtime?.getManifest?.()?.version || '1.0.0' : '1.0.0';
+}
+
+async function queryAllTabs(deps = {}) {
+  if (deps.queryTabs) return await deps.queryTabs();
+  if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
+    return await chrome.tabs.query({}).catch(() => []);
+  }
+  return [];
+}
+
+function sanitizeSettings(settings) {
+  if (!settings) return settings;
+  const { gatewayToken, ...rest } = settings;
+  return { ...rest, hasToken: Boolean(gatewayToken) };
+}
+
 async function setStatus(text, level = 'info', extra = {}) {
-  await chrome.storage.local.set({ [STATUS_KEY]: { text, level, ts: Date.now(), ...extra } }).catch(() => {});
+  await storageLocalSet({ [STATUS_KEY]: { text, level, ts: Date.now(), ...extra } });
 }
 
 async function addRecent(entry) {
+  if (!hasChromeStorageLocal()) return;
   const cur = (await chrome.storage.local.get(RECENT_KEY).catch(() => ({})))[RECENT_KEY] || [];
   const next = [{ ...entry, ts: Date.now() }, ...cur].slice(0, 8);
-  await chrome.storage.local.set({ [RECENT_KEY]: next }).catch(() => {});
+  await storageLocalSet({ [RECENT_KEY]: next });
 }
 
 export async function findOrOpenFlowTab() {
@@ -117,11 +150,13 @@ export async function inspectFlowWorkerState(settings = null) {
 
 export async function retryPendingDeliveries(settings, deps = {}) {
   const sendResult = deps.reportResult || reportResult;
-  const items = await listArtifacts().catch(() => []);
+  const listPending = deps.listArtifacts || listArtifacts;
+  const removePending = deps.deleteArtifact || deleteArtifact;
+  const items = await listPending().catch(() => []);
   for (const item of items) {
     try {
       await sendResult(settings, item.jobId, item.buffer, item.mediaType, item.creditsAfter || null);
-      await deleteArtifact(item.jobId);
+      await removePending(item.jobId);
       await setStatus(`Delivered retained result for ${item.jobId.slice(0, 10)}.`, 'ok');
     } catch (err) {
       await setStatus(`Retained result ${item.jobId.slice(0, 10)} waiting: ${err.message}`, 'warn');
@@ -250,109 +285,340 @@ async function executeAudioJob({ job }) {
   return { buffer: base64ToArrayBuffer(res.base64), mediaType: res.mime || 'audio/mpeg' };
 }
 
+function extractAudioInventoryModels(providerId, raw) {
+  if (!raw || typeof raw !== 'object') return [];
+  if (Array.isArray(raw.models)) {
+    return raw.models
+      .map((m) => ({
+        id: String(m?.id || m?.model_id || '').trim(),
+        ...(m?.label || m?.name ? { label: String(m.label || m.name).trim() } : {}),
+      }))
+      .filter((m) => m.id);
+  }
+  if (providerId === 'elevenlabs_web') {
+    const list = Array.isArray(raw.modelsPayload) ? raw.modelsPayload : raw.modelsPayload?.models;
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((m) => m?.can_do_text_to_speech !== false)
+      .map((m) => ({
+        id: String(m?.model_id || m?.id || '').trim(),
+        ...(m?.name || m?.label ? { label: String(m.name || m.label).trim() } : {}),
+      }))
+      .filter((m) => m.id);
+  }
+  const fishList = raw.fishModelOptions?.models;
+  if (!Array.isArray(fishList)) return [];
+  return fishList
+    .map((m) => ({
+      id: String(m?.id || '').trim(),
+      ...(m?.label ? { label: String(m.label).trim() } : {}),
+    }))
+    .filter((m) => m.id);
+}
+
+export async function inspectAudioWorkerState(allTabs = [], deps = {}) {
+  if (deps.inspectAudioWorkerState) {
+    return await deps.inspectAudioWorkerState(allTabs);
+  }
+  const tabs = Array.isArray(allTabs) ? allTabs : [];
+  const sendMessage = deps.sendMessage || (typeof chrome !== 'undefined' ? chrome.tabs?.sendMessage?.bind(chrome.tabs) : null);
+  const accounts = [];
+  const rawProviders = {};
+  const observedAt = new Date().toISOString();
+
+  for (const providerId of ['elevenlabs_web', 'fish']) {
+    const meta = findProvider('audio', providerId);
+    if (!meta) continue;
+    const matching = tabs.filter((t) => typeof t?.url === 'string' && meta.match.test(t.url));
+    if (!matching.length) continue;
+    const tab = matching.find((t) => t.status === 'complete') || matching[0];
+    if (!sendMessage || tab?.id == null) continue;
+    const prefix = providerId === 'fish' ? 'fish' : 'eleven';
+    const [accRes, invRes] = await Promise.all([
+      sendMessage(tab.id, { type: `${prefix}:account` }).catch(() => null),
+      sendMessage(tab.id, { type: `${prefix}:inventory` }).catch(() => null),
+    ]);
+    if (accRes?.ok && accRes.raw?.signedIn && accRes.raw?.accountId) {
+      accounts.push({
+        schema: 1,
+        provider: providerId,
+        accountId: accRes.raw.accountId,
+        source: 'unified.worker',
+        observedAt,
+        connection: 'connected',
+        signIn: 'signed_in',
+        readiness: 'ready',
+        balance: null,
+      });
+    }
+    if (invRes?.ok && invRes.raw) {
+      const models = extractAudioInventoryModels(providerId, invRes.raw);
+      const voices = (Array.isArray(invRes.raw.voices) ? invRes.raw.voices : [])
+        .map((v) => ({
+          id: String(v?.id || v?.voice_id || '').trim(),
+          ...(v?.title || v?.name ? { title: String(v.title || v.name).trim() } : {}),
+        }))
+        .filter((v) => v.id);
+      const fishBlocked =
+        providerId === 'fish' &&
+        (invRes.raw.verificationRequired === true ||
+          invRes.raw.voicesComplete === false ||
+          invRes.raw.fishModelOptions?.complete === false);
+      if (!fishBlocked && models.length && voices.length) {
+        rawProviders[providerId] = { complete: true, models, voices };
+      }
+    }
+  }
+
+  return {
+    accounts,
+    audioInventory: buildAudioInventory(rawProviders, Date.now() - 50),
+  };
+}
+
+function buildWorkerState({
+  baseAccount,
+  observedAt,
+  paused = false,
+  attention = false,
+  nextEligibleAt = null,
+  controlRevision = null,
+  settings,
+}) {
+  return {
+    ...baseAccount,
+    observedAt,
+    activity: 'idle',
+    enabled: true,
+    paused,
+    attention,
+    nextEligibleAt,
+    controlRevision,
+    pacing: { minSeconds: settings.humanDelayMinSec, maxSeconds: settings.humanDelayMaxSec },
+  };
+}
+
 export async function runGatewayTick(deps = {}) {
-  if (polling || executing) return;
+  if (polling || executing) return { ok: true, skipped: true };
   polling = true;
   try {
-    const settings = await (deps.getSettings || getSettings)();
-    if (!settings.gatewayAuto || !settings.gatewayUrl || !settings.gatewayToken) {
-      await setStatus('Gateway Auto paused or not paired.', 'info');
-      return;
+    const loadSettings = deps.getSettings || getSettings;
+    const persistSettings = deps.saveSettings || saveSettings;
+    const sendTelemetry = deps.reportTelemetry || reportTelemetry;
+    const sendClaim = deps.claimJob || claimJob;
+    const sendResult = deps.reportResult || reportResult;
+    const sendFailure = deps.reportFailure || reportFailure;
+    const storeArtifact = deps.saveArtifact || saveArtifact;
+    const removeArtifact = deps.deleteArtifact || deleteArtifact;
+
+    const settings = await loadSettings();
+    if (!settings.gatewayUrl || !settings.gatewayToken) {
+      await setStatus('Gateway not paired.', 'info');
+      return { ok: true };
     }
     if (!settings.gatewayWorkerId) {
       const health = await (deps.testGateway || testGateway)(settings).catch(() => null);
       if (health?.workerId) {
-        await saveSettings({ gatewayWorkerId: health.workerId, gatewayKind: health.kind || 'all' });
+        await persistSettings({ gatewayWorkerId: health.workerId, gatewayKind: health.kind || 'all' });
         settings.gatewayWorkerId = health.workerId;
         settings.gatewayKind = health.kind || 'all';
       }
     }
-    await retryPendingDeliveries(settings, deps);
-    const inspected = await (deps.inspectFlowWorkerState || inspectFlowWorkerState)(settings);
-    const observedMs = Date.now() - 50;
-    const observedAt = new Date(observedMs).toISOString();
-    const stateAccount = inspected.account
-      ? { ...inspected.account, observedAt }
-      : {
+
+    if (!settings.gatewayAuto) {
+      const observedMs = Date.now() - 50;
+      const observedAt = new Date(observedMs).toISOString();
+      const pausedTelemetry = {
+        schema: 1,
+        extensionVersion: extensionVersion(),
+        state: {
           schema: 1,
-          provider: 'flow',
-          accountId: 'flow_unready',
           source: 'unified.worker',
           observedAt,
-          connection: inspected.tab ? 'connected' : 'disconnected',
+          connection: 'connected',
+          signIn: 'signed_in',
+          readiness: 'ready',
+          activity: 'idle',
+          enabled: true,
+          paused: true,
+          attention: false,
+          controlRevision: settings.controlRevision || null,
+          pacing: { minSeconds: settings.humanDelayMinSec, maxSeconds: settings.humanDelayMaxSec },
+        },
+      };
+      const tel = await sendTelemetry(settings, pausedTelemetry, null);
+      if (tel?.control?.revision && tel.control.revision !== settings.controlRevision) {
+        settings.controlRevision = tel.control.revision;
+        await storageLocalSet({ unifiedControlRevision: tel.control.revision });
+        pausedTelemetry.state.controlRevision = tel.control.revision;
+        pausedTelemetry.state.observedAt = new Date(Math.max(Date.now(), observedMs + 5)).toISOString();
+        await sendTelemetry(settings, pausedTelemetry, null).catch(() => {});
+      }
+      await setStatus('Gateway Auto paused.', 'info');
+      return { ok: true };
+    }
+
+    await retryPendingDeliveries(settings, deps);
+    const [inspected, allTabs] = await Promise.all([
+      (deps.inspectFlowWorkerState || inspectFlowWorkerState)(settings),
+      queryAllTabs(deps),
+    ]);
+    const { open: openProviders } = (deps.detectOpenProviders || detectOpenProviders)(allTabs);
+    const audioState = await inspectAudioWorkerState(allTabs, deps);
+    const openAudioProviders = ['fish', 'elevenlabs_web'].filter((id) => openProviders.has(id));
+    const audioAccounts = Array.isArray(audioState?.accounts) ? audioState.accounts : [];
+    const hasOpenAudio = openAudioProviders.length > 0 || audioAccounts.length > 0;
+    const primaryAccount = inspected.account || audioAccounts[0] || null;
+
+    const observedMs = Date.now() - 50;
+    const observedAt = new Date(observedMs).toISOString();
+    const fallbackProvider = hasOpenAudio ? openAudioProviders[0] : 'flow';
+    const stateAccount = primaryAccount
+      ? { ...primaryAccount, observedAt }
+      : {
+          schema: 1,
+          provider: fallbackProvider,
+          accountId: `${fallbackProvider}_unready`,
+          source: 'unified.worker',
+          observedAt,
+          connection: inspected.tab || hasOpenAudio ? 'connected' : 'disconnected',
           signIn: 'signed_out',
           readiness: 'not_ready',
         };
-    const workerStateFields = {
-      ...stateAccount,
-      activity: 'idle',
-      enabled: true,
+    const workerStateFields = buildWorkerState({
+      baseAccount: stateAccount,
+      observedAt,
       paused: false,
-      attention: !inspected.account,
-      nextEligibleAt: inspected.account ? observedAt : null,
+      attention: !primaryAccount,
+      nextEligibleAt: primaryAccount ? observedAt : null,
       controlRevision: settings.controlRevision || null,
-      pacing: { minSeconds: settings.humanDelayMinSec, maxSeconds: settings.humanDelayMaxSec },
-    };
-    const accountPayload = inspected.account ? { ...workerStateFields } : null;
+      settings,
+    });
+    const accountPayload = primaryAccount ? { ...workerStateFields } : null;
     const telemetry = {
       schema: 1,
-      extensionVersion: chrome.runtime.getManifest?.().version || '1.0.0',
+      extensionVersion: extensionVersion(),
       state: workerStateFields,
       ...(inspected.inventory ? { inventory: inspected.inventory } : {}),
+      ...(openAudioProviders.length ? { audioProviders: openAudioProviders } : {}),
     };
-    const tel = await (deps.reportTelemetry || reportTelemetry)(settings, telemetry, accountPayload);
-    if (tel?.control?.revision && tel.control.revision !== settings.controlRevision) {
+    const tel = await sendTelemetry(settings, telemetry, accountPayload);
+
+    const dispatchPaused = tel?.control?.dispatchEnabled === false || tel?.control?.closeRequested === true;
+    const revisionChanged = Boolean(tel?.control?.revision && tel.control.revision !== settings.controlRevision);
+    if (revisionChanged) {
       settings.controlRevision = tel.control.revision;
-      await chrome.storage.local.set({ unifiedControlRevision: tel.control.revision }).catch(() => {});
+      await storageLocalSet({ unifiedControlRevision: tel.control.revision });
+    }
+    if (revisionChanged || dispatchPaused) {
       const bumpObservedAt = new Date(Math.max(Date.now(), observedMs + 5)).toISOString();
-      telemetry.state.controlRevision = tel.control.revision;
+      if (revisionChanged) telemetry.state.controlRevision = tel.control.revision;
+      if (dispatchPaused) telemetry.state.paused = true;
       telemetry.state.observedAt = bumpObservedAt;
       if (telemetry.state.nextEligibleAt) telemetry.state.nextEligibleAt = bumpObservedAt;
       if (accountPayload) {
-        accountPayload.controlRevision = tel.control.revision;
+        if (revisionChanged) accountPayload.controlRevision = tel.control.revision;
+        if (dispatchPaused) accountPayload.paused = true;
         accountPayload.observedAt = bumpObservedAt;
         if (accountPayload.nextEligibleAt) accountPayload.nextEligibleAt = bumpObservedAt;
       }
-    }
-    if (!inspected.account) {
-      await setStatus(inspected.reason || 'Waiting for Flow workspace tab.', 'warn');
-      return;
-    }
-    if (tel?.control?.dispatchEnabled === false) {
-      await setStatus('Connected · Dispatch paused in Gateway.', 'info');
-      return;
-    }
-
-    let claim = await (deps.claimJob || claimJob)(settings, telemetry, accountPayload);
-    if (!claim?.job && claim?.quoteRequired) {
-      const quote = quoteForJob(claim.quoteRequired, accountPayload);
-      if (quote) {
-        claim = await (deps.claimJob || claimJob)(settings, telemetry, accountPayload, quote);
+      if (dispatchPaused || (!inspected.account && !hasOpenAudio)) {
+        await sendTelemetry(settings, telemetry, accountPayload).catch(() => {});
       }
     }
-    const job = claim?.job;
+
+    if (dispatchPaused) {
+      await setStatus('Connected · Dispatch paused in Gateway.', 'info');
+      return { ok: true };
+    }
+    if (!inspected.account && !hasOpenAudio) {
+      await setStatus(inspected.reason || 'Waiting for Flow workspace tab.', 'warn');
+      return { ok: true };
+    }
+
+    const audioInventory = audioState?.audioInventory || (hasOpenAudio ? { schema: 1, providers: {} } : undefined);
+    const claimCandidates = [{ account: accountPayload, telemetry, audioInventory }];
+    for (const audioAcc of audioAccounts) {
+      if (primaryAccount && audioAcc.provider === primaryAccount.provider && audioAcc.accountId === primaryAccount.accountId) {
+        continue;
+      }
+      const candObservedAt = new Date(Math.max(Date.now(), observedMs + 10)).toISOString();
+      const candFields = buildWorkerState({
+        baseAccount: audioAcc,
+        observedAt: candObservedAt,
+        paused: false,
+        attention: false,
+        nextEligibleAt: candObservedAt,
+        controlRevision: settings.controlRevision || null,
+        settings,
+      });
+      claimCandidates.push({
+        account: { ...candFields },
+        telemetry: {
+          schema: 1,
+          extensionVersion: extensionVersion(),
+          state: candFields,
+          ...(openAudioProviders.length ? { audioProviders: openAudioProviders } : {}),
+        },
+        audioInventory,
+      });
+    }
+
+    let job = null;
+    for (const cand of claimCandidates) {
+      let claim = await sendClaim(settings, cand.telemetry, cand.account, null, cand.audioInventory);
+      if (!claim?.job && claim?.quoteRequired) {
+        const quote = quoteForJob(claim.quoteRequired, cand.account);
+        if (quote) {
+          claim = await sendClaim(settings, cand.telemetry, cand.account, quote, cand.audioInventory);
+        }
+      }
+      if (claim?.job) {
+        job = claim.job;
+        break;
+      }
+    }
+
     if (!job) {
-      await setStatus(`Ready · ${inspected.projectId.slice(0, 8)}`, 'ok', { projectId: inspected.projectId, credits: inspected.account.balance?.value ?? null });
-      return;
+      if (inspected.account) {
+        await setStatus(`Ready · ${inspected.projectId.slice(0, 8)}`, 'ok', {
+          projectId: inspected.projectId,
+          credits: inspected.account.balance?.value ?? null,
+        });
+      } else if (audioAccounts.length) {
+        await setStatus(`Ready · Audio (${audioAccounts.map((a) => a.provider).join(', ')})`, 'ok');
+      } else {
+        await setStatus(`Audio tab open (${openAudioProviders.join(', ')}) · Waiting for sign-in`, 'warn');
+      }
+      return { ok: true };
     }
 
     executing = true;
     await setStatus(`Running ${job.kind}: ${String(job.jobId).slice(0, 10)}…`, 'running');
     try {
       let output;
-      if (job.kind === 'image') output = await executeFlowImageJob({ tab: inspected.tab, projectId: inspected.projectId, job, settings });
-      else if (job.kind === 'video') output = await executeFlowVideoJob({ tab: inspected.tab, projectId: inspected.projectId, job, settings });
-      else if (job.kind === 'audio') output = await executeAudioJob({ job });
-      else throw new Error(`Unsupported job kind ${job.kind}`);
+      if (job.kind === 'image') {
+        if (!inspected.tab || !inspected.projectId) throw new Error('Open a signed-in Google Flow /project/ tab first.');
+        output = await executeFlowImageJob({ tab: inspected.tab, projectId: inspected.projectId, job, settings });
+      } else if (job.kind === 'video') {
+        if (!inspected.tab || !inspected.projectId) throw new Error('Open a signed-in Google Flow /project/ tab first.');
+        output = await executeFlowVideoJob({ tab: inspected.tab, projectId: inspected.projectId, job, settings });
+      } else if (job.kind === 'audio') {
+        output = await (deps.executeAudioJob || executeAudioJob)({ job });
+      } else {
+        throw new Error(`Unsupported job kind ${job.kind}`);
+      }
 
-      await saveArtifact({ jobId: job.jobId, buffer: output.buffer, mediaType: output.mediaType });
-      await (deps.reportResult || reportResult)(settings, job.jobId, output.buffer, output.mediaType);
-      await deleteArtifact(job.jobId);
+      await storeArtifact({ jobId: job.jobId, buffer: output.buffer, mediaType: output.mediaType });
+      await sendResult(settings, job.jobId, output.buffer, output.mediaType);
+      await removeArtifact(job.jobId);
       await addRecent({ kind: job.kind, prompt: job.prompt || job.text || job.jobId, ok: true });
       await setStatus(`Completed ${job.kind} ${String(job.jobId).slice(0, 10)}`, 'ok');
+      return { ok: true, jobId: job.jobId, kind: job.kind };
     } catch (err) {
-      await (deps.reportFailure || reportFailure)(settings, job.jobId, err, true).catch(() => {});
+      await sendFailure(settings, job.jobId, err, true).catch(() => {});
       await setStatus(`${job.kind} failed: ${err.message}`, 'err');
+      return { ok: false, error: err.message || String(err), jobId: job.jobId };
     } finally {
       executing = false;
       if (!deps.claimJob) {
@@ -361,6 +627,7 @@ export async function runGatewayTick(deps = {}) {
     }
   } catch (err) {
     await setStatus(`Gateway check: ${err.message}`, 'warn');
+    return { ok: false, error: err.message || String(err) };
   } finally {
     polling = false;
   }
@@ -464,6 +731,46 @@ async function handleManualGenerate(msg) {
   throw new Error(`Unknown action ${msg.type}`);
 }
 
+export async function handleSettingsSave(patch = {}, deps = {}) {
+  const loadSettings = deps.getSettings || getSettings;
+  const persistSettings = deps.saveSettings || saveSettings;
+  const checkGateway = deps.testGateway || testGateway;
+  const triggerTick = deps.runGatewayTick || runGatewayTick;
+  const safePatch = patch && typeof patch === 'object' ? { ...patch } : {};
+
+  const current = await loadSettings();
+  const clearingToken = safePatch.gatewayToken !== undefined && !String(safePatch.gatewayToken).trim();
+  const clearingUrl = safePatch.gatewayUrl !== undefined && !String(safePatch.gatewayUrl).trim();
+  const touchesConnection = safePatch.gatewayUrl !== undefined || safePatch.gatewayToken !== undefined;
+
+  const nextToken = safePatch.gatewayToken !== undefined ? String(safePatch.gatewayToken).trim() : current.gatewayToken;
+  const candidate = normalizeSettings({ ...current, ...safePatch }, nextToken);
+
+  if (touchesConnection && !clearingToken && !clearingUrl && candidate.gatewayUrl && candidate.gatewayToken) {
+    const health = await checkGateway(candidate);
+    const updated = await persistSettings({
+      ...safePatch,
+      gatewayWorkerId: health.workerId,
+      gatewayKind: health.kind || 'all',
+    });
+    void triggerTick();
+    return { ok: true, settings: sanitizeSettings(updated), health };
+  }
+
+  if (clearingToken) {
+    safePatch.gatewayWorkerId = '';
+    safePatch.gatewayKind = 'all';
+    await storageLocalRemove('unifiedControlRevision');
+  }
+  const saved = await persistSettings(safePatch);
+  if (clearingToken) {
+    await setStatus('Gateway not paired.', 'info');
+  } else if (safePatch.gatewayAuto !== undefined && saved.gatewayUrl && saved.gatewayToken) {
+    void triggerTick();
+  }
+  return { ok: true, settings: sanitizeSettings(saved) };
+}
+
 export function registerExtensionListeners() {
   chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
   chrome.alarms?.create?.(ALARM_NAME, { periodInMinutes: 0.5 });
@@ -479,7 +786,11 @@ export function registerExtensionListeners() {
     void runGatewayTick();
   });
   chrome.tabs?.onUpdated?.addListener?.((_tabId, changeInfo, tab) => {
-    if (changeInfo.status === 'complete' && tab?.url?.startsWith(FLOW_WORKSPACE_URL)) {
+    const url = String(tab?.url || '');
+    if (
+      changeInfo.status === 'complete' &&
+      (url.startsWith(FLOW_WORKSPACE_URL) || url.startsWith('https://fish.audio') || url.startsWith('https://elevenlabs.io'))
+    ) {
       void runGatewayTick();
     }
   });
@@ -490,14 +801,14 @@ export function registerExtensionListeners() {
         const settings = await getSettings();
         const [inspected, allTabs, local, retained] = await Promise.all([
           inspectFlowWorkerState(settings),
-          chrome.tabs.query({}).catch(() => []),
-          chrome.storage.local.get([STATUS_KEY, RECENT_KEY]).catch(() => ({})),
+          queryAllTabs(),
+          hasChromeStorageLocal() ? chrome.storage.local.get([STATUS_KEY, RECENT_KEY]).catch(() => ({})) : Promise.resolve({}),
           listArtifacts().catch(() => []),
         ]);
         const { open, detectedByMode } = detectOpenProviders(allTabs);
         return {
           ok: true,
-          settings: { ...settings, hasToken: !!settings.gatewayToken },
+          settings: sanitizeSettings(settings),
           flow: {
             signedIn: !!inspected.account,
             projectId: inspected.projectId || settings.flowProjectId || '',
@@ -517,20 +828,11 @@ export function registerExtensionListeners() {
       return true;
     }
     if (msg?.type === 'settings:save') {
-      reply((async () => {
-        const saved = await saveSettings(msg.patch || {});
-        if (saved.gatewayUrl && saved.gatewayToken) {
-          const health = await testGateway(saved);
-          const updated = await saveSettings({ gatewayWorkerId: health.workerId, gatewayKind: health.kind || 'all' });
-          void runGatewayTick();
-          return { ok: true, settings: updated, health };
-        }
-        return { ok: true, settings: saved };
-      })());
+      reply(handleSettingsSave(msg.patch || {}));
       return true;
     }
     if (msg?.type === 'gateway:tick') {
-      reply(runGatewayTick().then(() => ({ ok: true })));
+      reply(runGatewayTick().then((res) => (res && res.ok === false ? res : { ok: true, ...(res || {}) })));
       return true;
     }
     if (String(msg?.type || '').startsWith('manual:')) {

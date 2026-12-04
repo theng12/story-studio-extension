@@ -120,6 +120,37 @@ export function buildUnifiedInventory({ signedIn, projectId, observedAt = new Da
   return { source: 'live', observedAt, models };
 }
 
+export function buildAudioInventory(entries = {}, fetchedAt = Date.now() - 50) {
+  const ts = Math.max(1, Math.trunc(Number(fetchedAt) || Date.now() - 50));
+  const providers = {};
+  for (const id of ['fish', 'elevenlabs_web']) {
+    const entry = entries?.[id];
+    if (!entry || entry.complete !== true) continue;
+    const models = (Array.isArray(entry.models) ? entry.models : [])
+      .map((m) => ({
+        id: String(m?.id || '').trim(),
+        ...(m?.label ? { label: String(m.label).trim() } : {}),
+      }))
+      .filter((m) => m.id);
+    const voices = (Array.isArray(entry.voices) ? entry.voices : [])
+      .map((v) => ({
+        id: String(v?.id || '').trim(),
+        ...(v?.title ? { title: String(v.title).trim() } : {}),
+      }))
+      .filter((v) => v.id);
+    if (!models.length || !voices.length) continue;
+    providers[id] = {
+      source: 'live',
+      complete: true,
+      fetchedAt: ts,
+      models,
+      voices,
+    };
+  }
+  if (!Object.keys(providers).length) return null;
+  return { schema: 1, providers };
+}
+
 export function quoteForJob(quoteRequired, account) {
   const job = quoteRequired?.job;
   const sha = String(quoteRequired?.payloadSha256 || '');
@@ -147,6 +178,19 @@ export function quoteForJob(quoteRequired, account) {
       value: rate * duration * count,
       unit: 'credits',
       source: 'flow.video.rate',
+      observedAt,
+    };
+  }
+  if (job.kind === 'audio') {
+    const provider = String(job.provider || account.provider || '').trim();
+    if (!provider || account.provider !== provider) return null;
+    return {
+      provider,
+      accountId: account.accountId,
+      payloadSha256: sha,
+      value: 0,
+      unit: 'credits',
+      source: `audio.${provider}.free`,
       observedAt,
     };
   }

@@ -36,6 +36,14 @@
     </div>
   </header>
 
+  <details class="status-banner" id="status-banner" open hidden>
+    <summary class="status-banner-summary">
+      <span class="status-banner-title" id="status-banner-title">Notice</span>
+      <span class="status-banner-chevron" aria-hidden="true">▾</span>
+    </summary>
+    <div class="status-banner-text" id="status-banner-text"></div>
+  </details>
+
   <main class="main" id="view-studio">
     <div class="mode-switch" role="tablist" aria-label="Generation mode">
       <button class="mode-btn active" data-mode="image" type="button" role="tab" aria-selected="true">
@@ -151,6 +159,13 @@
     </div>
 
     <section class="card workspace-card">
+      <div class="pairing-bar" id="cfg-pairing-bar">
+        <div class="pairing-badges">
+          <span class="status-badge muted" id="cfg-token-badge">Not paired</span>
+          <span class="worker-badge" id="cfg-worker-badge" hidden></span>
+        </div>
+        <button class="danger-ghost-btn" id="cfg-disconnect" type="button" hidden>Disconnect</button>
+      </div>
       <label class="field">
         <span>Gateway URL</span>
         <input id="cfg-url" type="url" placeholder="http://127.0.0.1:8787">

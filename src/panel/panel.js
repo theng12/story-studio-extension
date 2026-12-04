@@ -23,7 +23,32 @@ const state = {
   videoResolution: '720p',
   videoDuration: 5,
   videoCount: 1,
+  lastBannerText: '',
 };
+
+function isLoopbackHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+async function ensureGatewayHostPermission(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    return;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || isLoopbackHost(parsed.hostname)) {
+    return;
+  }
+  if (typeof chrome === 'undefined' || !chrome.permissions?.request) {
+    return;
+  }
+  const granted = await chrome.permissions.request({ origins: [`${parsed.origin}/*`] });
+  if (!granted) {
+    throw new Error(`Host permission for ${parsed.origin} was declined.`);
+  }
+}
 
 async function send(msg) {
   if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
@@ -210,13 +235,15 @@ function renderWorkspace() {
 
   const { provider } = resolvedCurrentProvider();
   const isAudio = mode === 'audio';
-  $('fields-visual').hidden = isAudio;
+  const isNonDirectImage = mode === 'image' && Boolean(provider && provider.direct === false);
+  $('fields-visual').hidden = isAudio || isNonDirectImage;
   $('fields-audio').hidden = !isAudio;
+  if (isNonDirectImage) $('result-area').hidden = true;
 
   const isVideo = mode === 'video';
   $('video-controls').hidden = !isVideo;
 
-  if (!isAudio && provider) {
+  if (!isAudio && !isNonDirectImage && provider) {
     $('visual-prompt-label').textContent = isVideo ? 'Motion prompt' : 'Prompt';
     $('visual-prompt').placeholder = isVideo
       ? 'Describe camera motion and action…'
@@ -311,10 +338,59 @@ function renderState(res) {
   if (!res?.ok) return;
   const { settings, flow, providers, status, recent, retainedCount } = res;
   $('gateway-auto').checked = settings.gatewayAuto !== false;
-  $('status-dot').className = `dot ${status.level || 'info'}`;
+  const dotLevel = status?.level === 'error' ? 'err' : (status?.level || 'info');
+  $('status-dot').className = `dot ${dotLevel}`;
   const credits = flow.credits != null ? ` · ${flow.credits.toLocaleString()} cr` : '';
   const held = retainedCount ? ` · ${retainedCount} retrying` : '';
-  $('status-text').textContent = `${status.text || 'Ready'}${credits}${held}`;
+  const statusLineText = `${status?.text || 'Ready'}${credits}${held}`;
+  $('status-text').textContent = statusLineText;
+  $('status-text').title = statusLineText;
+
+  const banner = $('status-banner');
+  const isWarningOrError = status?.level === 'err' || status?.level === 'error' || status?.level === 'warn';
+  if (banner) {
+    if (isWarningOrError && status?.text) {
+      const tone = status.level === 'warn' ? 'warn' : 'err';
+      banner.hidden = false;
+      banner.className = `status-banner ${tone}`;
+      $('status-banner-title').textContent = tone === 'warn' ? 'Warning' : 'Error';
+      $('status-banner-text').textContent = status.text;
+      if (state.lastBannerText !== status.text) {
+        banner.open = true;
+        state.lastBannerText = status.text;
+      }
+    } else {
+      banner.hidden = true;
+      state.lastBannerText = '';
+    }
+  }
+
+  const hasToken = Boolean(settings.hasToken);
+  const tokenBadge = $('cfg-token-badge');
+  const workerBadge = $('cfg-worker-badge');
+  const disconnectBtn = $('cfg-disconnect');
+  if (tokenBadge) {
+    tokenBadge.textContent = hasToken ? 'Token saved' : 'Not paired';
+    tokenBadge.className = `status-badge ${hasToken ? 'ok' : 'muted'}`;
+  }
+  if (workerBadge) {
+    if (settings.gatewayWorkerId) {
+      workerBadge.hidden = false;
+      workerBadge.textContent = `${settings.gatewayWorkerId} · ${settings.gatewayKind || 'all'}`;
+    } else if (hasToken) {
+      workerBadge.hidden = false;
+      workerBadge.textContent = `Pending check · ${settings.gatewayKind || 'all'}`;
+    } else {
+      workerBadge.hidden = true;
+      workerBadge.textContent = '';
+    }
+  }
+  if (disconnectBtn) {
+    disconnectBtn.hidden = !hasToken && !settings.gatewayWorkerId;
+  }
+  $('cfg-token').placeholder = hasToken
+    ? 'Token saved (paste new token to replace)'
+    : 'Paste unified worker token (optional if seeded)';
 
   if (settings.activeMode && ['image', 'video', 'audio'].includes(settings.activeMode)) {
     state.activeMode = settings.activeMode;
@@ -466,8 +542,10 @@ $('cfg-save').addEventListener('click', async () => {
   $('cfg-save').disabled = true;
   showNote($('cfg-msg'), 'Testing connection…');
   try {
+    const gatewayUrl = $('cfg-url').value.trim();
+    await ensureGatewayHostPermission(gatewayUrl);
     const patch = {
-      gatewayUrl: $('cfg-url').value.trim(),
+      gatewayUrl,
       flowProjectId: $('cfg-project').value.trim(),
       humanDelayMinSec: Number($('cfg-min-delay').value || 0),
       humanDelayMaxSec: Number($('cfg-max-delay').value || 0),
@@ -486,9 +564,41 @@ $('cfg-save').addEventListener('click', async () => {
   }
 });
 
+$('cfg-disconnect').addEventListener('click', async () => {
+  $('cfg-disconnect').disabled = true;
+  showNote($('cfg-msg'), 'Disconnecting…');
+  try {
+    const res = await send({
+      type: 'settings:save',
+      patch: { gatewayToken: '', gatewayWorkerId: '', gatewayKind: 'all' },
+    });
+    if (!res?.ok) throw new Error(res?.error || 'Could not disconnect');
+    $('cfg-token').value = '';
+    showNote($('cfg-msg'), 'Disconnected.', 'ok');
+    await refresh();
+  } catch (err) {
+    showNote($('cfg-msg'), err.message, 'err');
+  } finally {
+    $('cfg-disconnect').disabled = false;
+  }
+});
+
 $('cfg-tick').addEventListener('click', async () => {
-  await send({ type: 'gateway:tick' });
-  await refresh();
+  $('cfg-tick').disabled = true;
+  showNote($('cfg-msg'), 'Syncing…');
+  try {
+    const res = await send({ type: 'gateway:tick' });
+    if (res && res.ok === false) {
+      showNote($('cfg-msg'), res.error || 'Sync failed.', 'err');
+    } else {
+      showNote($('cfg-msg'), 'Synced.', 'ok');
+    }
+    await refresh();
+  } catch (err) {
+    showNote($('cfg-msg'), err.message, 'err');
+  } finally {
+    $('cfg-tick').disabled = false;
+  }
 });
 
 void refresh();

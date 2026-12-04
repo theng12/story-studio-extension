@@ -1,0 +1,443 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { handleSettingsSave, runGatewayTick } from '../src/background.js';
+import { buildAudioInventory, quoteForJob } from '../src/lib/catalog.js';
+import { getSettings } from '../src/lib/config.js';
+
+function createChromeMock({ sync = {}, local = {}, tabs = [], onSendMessage = null } = {}) {
+  const syncStore = { ...sync };
+  const localStore = { ...local };
+  const tabList = [...tabs];
+
+  return {
+    syncStore,
+    localStore,
+    chrome: {
+      runtime: {
+        getManifest: () => ({ version: '1.2.0' }),
+      },
+      storage: {
+        sync: {
+          async get(key) {
+            if (typeof key === 'string') return { [key]: syncStore[key] };
+            return { ...syncStore };
+          },
+          async set(values) {
+            Object.assign(syncStore, values);
+          },
+        },
+        local: {
+          async get(keys) {
+            if (typeof keys === 'string') return { [keys]: localStore[keys] };
+            if (Array.isArray(keys)) {
+              const out = {};
+              for (const k of keys) out[k] = localStore[k];
+              return out;
+            }
+            return { ...localStore };
+          },
+          async set(values) {
+            Object.assign(localStore, values);
+          },
+          async remove(keys) {
+            for (const k of Array.isArray(keys) ? keys : [keys]) {
+              delete localStore[k];
+            }
+          },
+        },
+      },
+      tabs: {
+        async query(filter = {}) {
+          if (!filter?.url) return tabList;
+          const prefix = String(filter.url).replace(/\*.*$/, '');
+          return tabList.filter((t) => String(t.url || '').startsWith(prefix));
+        },
+        async sendMessage(tabId, msg) {
+          if (onSendMessage) return await onSendMessage(tabId, msg);
+          return null;
+        },
+      },
+    },
+  };
+}
+
+test('runGatewayTick sends paused=true heartbeat and echoes new controlRevision when gatewayAuto is false', async () => {
+  const mock = createChromeMock({
+    sync: {
+      unifiedSettings: {
+        gatewayAuto: false,
+        gatewayUrl: 'http://127.0.0.1:8787',
+        gatewayWorkerId: 'story-studio-1',
+        gatewayKind: 'all',
+      },
+    },
+    local: {
+      unifiedGatewayToken: 'ekw_test_token',
+      unifiedControlRevision: 'rev-1',
+    },
+  });
+  globalThis.chrome = mock.chrome;
+
+  const telemetryCalls = [];
+  let claimCalls = 0;
+
+  const res = await runGatewayTick({
+    reportTelemetry: async (_settings, telemetry, account) => {
+      telemetryCalls.push({ telemetry: structuredClone(telemetry), account });
+      return { ok: true, control: { dispatchEnabled: false, revision: 'rev-2' } };
+    },
+    claimJob: async () => {
+      claimCalls += 1;
+      return { job: null };
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(claimCalls, 0);
+  assert.equal(telemetryCalls.length, 2);
+  assert.equal(telemetryCalls[0].account, null);
+  assert.equal(telemetryCalls[0].telemetry.state.paused, true);
+  assert.equal(telemetryCalls[0].telemetry.state.connection, 'connected');
+  assert.equal(telemetryCalls[0].telemetry.state.controlRevision, 'rev-1');
+  assert.equal(telemetryCalls[1].telemetry.state.paused, true);
+  assert.equal(telemetryCalls[1].telemetry.state.controlRevision, 'rev-2');
+  assert.equal(mock.localStore.unifiedControlRevision, 'rev-2');
+});
+
+test('runGatewayTick sets paused=true and echoes controlRevision when Gateway returns dispatchEnabled=false', async () => {
+  const mock = createChromeMock({
+    sync: {
+      unifiedSettings: {
+        gatewayAuto: true,
+        gatewayUrl: 'http://127.0.0.1:8787',
+        gatewayWorkerId: 'story-studio-1',
+        gatewayKind: 'all',
+      },
+    },
+    local: {
+      unifiedGatewayToken: 'ekw_test_token',
+    },
+  });
+  globalThis.chrome = mock.chrome;
+
+  const telemetryCalls = [];
+  let claimCalls = 0;
+
+  const res = await runGatewayTick({
+    listArtifacts: async () => [],
+    inspectFlowWorkerState: async () => ({
+      tab: { id: 1, url: 'https://flow.google.com/project/11111111-1111-1111-1111-111111111111' },
+      projectId: '11111111-1111-1111-1111-111111111111',
+      account: {
+        schema: 1,
+        provider: 'flow',
+        accountId: 'flow.user',
+        source: 'unified.worker',
+        observedAt: new Date().toISOString(),
+        connection: 'connected',
+        signIn: 'signed_in',
+        readiness: 'ready',
+        balance: null,
+      },
+      inventory: null,
+      reason: '',
+    }),
+    reportTelemetry: async (_settings, telemetry, account) => {
+      telemetryCalls.push({ telemetry: structuredClone(telemetry), account: structuredClone(account) });
+      return { ok: true, control: { dispatchEnabled: false, revision: 'rev-paused-9' } };
+    },
+    claimJob: async () => {
+      claimCalls += 1;
+      return { job: null };
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(claimCalls, 0);
+  assert.equal(telemetryCalls.length, 2);
+  assert.equal(telemetryCalls[0].telemetry.state.paused, false);
+  assert.equal(telemetryCalls[1].telemetry.state.paused, true);
+  assert.equal(telemetryCalls[1].telemetry.state.controlRevision, 'rev-paused-9');
+  assert.equal(telemetryCalls[1].account.paused, true);
+  assert.equal(telemetryCalls[1].account.controlRevision, 'rev-paused-9');
+  assert.equal(mock.localStore.unifiedControlRevision, 'rev-paused-9');
+});
+
+test('runGatewayTick claims and executes audio job without an open Flow tab', async () => {
+  const mock = createChromeMock({
+    sync: {
+      unifiedSettings: {
+        gatewayAuto: true,
+        gatewayUrl: 'http://127.0.0.1:8787',
+        gatewayWorkerId: 'story-studio-1',
+        gatewayKind: 'all',
+      },
+    },
+    local: {
+      unifiedGatewayToken: 'ekw_test_token',
+      unifiedControlRevision: 'rev-audio',
+    },
+    tabs: [
+      { id: 42, url: 'https://elevenlabs.io/app/speech-synthesis', status: 'complete', active: true },
+    ],
+    onSendMessage: async (_tabId, msg) => {
+      if (msg.type === 'eleven:account') {
+        return { ok: true, raw: { accountId: 'elevenlabs_web.user_1', signedIn: true } };
+      }
+      if (msg.type === 'eleven:inventory') {
+        return {
+          ok: true,
+          raw: {
+            voices: [{ id: 'voice_1', title: 'Aria' }],
+            modelsPayload: [{ model_id: 'eleven_multilingual_v2', name: 'Multilingual v2', can_do_text_to_speech: true }],
+          },
+        };
+      }
+      return null;
+    },
+  });
+  globalThis.chrome = mock.chrome;
+
+  const claimCalls = [];
+  const uploaded = [];
+  const sha = 'a'.repeat(64);
+  const audioPayload = {
+    jobId: 'job_audio_123',
+    kind: 'audio',
+    provider: 'elevenlabs_web',
+    model: 'eleven_multilingual_v2',
+    voice: 'voice_1',
+    text: 'Hello world',
+  };
+
+  const res = await runGatewayTick({
+    listArtifacts: async () => [],
+    saveArtifact: async () => {},
+    deleteArtifact: async () => {},
+    inspectFlowWorkerState: async () => ({
+      tab: null,
+      projectId: '',
+      account: null,
+      inventory: null,
+      reason: 'Open Google Flow in this browser',
+    }),
+    reportTelemetry: async () => ({
+      ok: true,
+      control: { dispatchEnabled: true, revision: 'rev-audio' },
+    }),
+    claimJob: async (_settings, telemetry, account, quote, audioInventory) => {
+      claimCalls.push({ telemetry, account, quote, audioInventory });
+      if (!quote) {
+        return { job: null, quoteRequired: { job: audioPayload, payloadSha256: sha } };
+      }
+      return { job: audioPayload };
+    },
+    executeAudioJob: async ({ job }) => {
+      assert.equal(job.jobId, 'job_audio_123');
+      return { buffer: new Uint8Array([1, 2, 3, 4]).buffer, mediaType: 'audio/mpeg' };
+    },
+    reportResult: async (_settings, jobId, buffer, mediaType) => {
+      uploaded.push({ jobId, byteLength: buffer.byteLength, mediaType });
+      return { ok: true };
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.kind, 'audio');
+  assert.equal(res.jobId, 'job_audio_123');
+  assert.equal(claimCalls.length, 2);
+  assert.equal(claimCalls[0].account.provider, 'elevenlabs_web');
+  assert.equal(claimCalls[0].audioInventory.schema, 1);
+  assert.equal(claimCalls[0].audioInventory.providers.elevenlabs_web.complete, true);
+  assert.equal(claimCalls[1].quote.provider, 'elevenlabs_web');
+  assert.equal(claimCalls[1].quote.payloadSha256, sha);
+  assert.equal(claimCalls[1].quote.value, 0);
+  assert.deepEqual(uploaded, [{ jobId: 'job_audio_123', byteLength: 4, mediaType: 'audio/mpeg' }]);
+});
+
+test('runGatewayTick does not abort before claimJob when audio tab is open without Flow tab', async () => {
+  const mock = createChromeMock({
+    sync: {
+      unifiedSettings: {
+        gatewayAuto: true,
+        gatewayUrl: 'http://127.0.0.1:8787',
+        gatewayWorkerId: 'story-studio-1',
+        gatewayKind: 'all',
+      },
+    },
+    local: {
+      unifiedGatewayToken: 'ekw_test_token',
+    },
+    tabs: [{ id: 7, url: 'https://fish.audio/', status: 'complete', active: true }],
+  });
+  globalThis.chrome = mock.chrome;
+
+  let claimCount = 0;
+  let seenTelemetry = null;
+
+  const res = await runGatewayTick({
+    listArtifacts: async () => [],
+    inspectFlowWorkerState: async () => ({
+      tab: null,
+      projectId: '',
+      account: null,
+      inventory: null,
+      reason: 'Open Google Flow in this browser',
+    }),
+    reportTelemetry: async (_settings, telemetry) => {
+      seenTelemetry = telemetry;
+      return { ok: true, control: { dispatchEnabled: true } };
+    },
+    claimJob: async () => {
+      claimCount += 1;
+      return { job: null };
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.deepEqual(seenTelemetry.audioProviders, ['fish']);
+  assert.equal(claimCount, 1);
+});
+
+test('handleSettingsSave validates candidate with testGateway before persisting and saves directly when clearing token', async () => {
+  const mock = createChromeMock({
+    sync: {
+      unifiedSettings: {
+        gatewayAuto: true,
+        gatewayUrl: 'http://127.0.0.1:8787',
+        gatewayWorkerId: 'worker-good',
+        gatewayKind: 'all',
+      },
+    },
+    local: {
+      unifiedGatewayToken: 'ekw_good',
+      unifiedControlRevision: 'rev-keep',
+    },
+  });
+  globalThis.chrome = mock.chrome;
+
+  await assert.rejects(
+    () =>
+      handleSettingsSave(
+        { gatewayUrl: 'http://127.0.0.1:9999', gatewayToken: 'ekw_bad' },
+        {
+          testGateway: async (candidate) => {
+            assert.equal(candidate.gatewayUrl, 'http://127.0.0.1:9999');
+            assert.equal(candidate.gatewayToken, 'ekw_bad');
+            throw new Error('Gateway request failed (401)');
+          },
+          runGatewayTick: async () => {},
+        }
+      ),
+    /Gateway request failed \(401\)/
+  );
+
+  const afterFailed = await getSettings();
+  assert.equal(afterFailed.gatewayUrl, 'http://127.0.0.1:8787');
+  assert.equal(afterFailed.gatewayToken, 'ekw_good');
+  assert.equal(afterFailed.gatewayWorkerId, 'worker-good');
+
+  const okSave = await handleSettingsSave(
+    { gatewayUrl: 'http://127.0.0.1:8788', gatewayToken: 'ekw_new' },
+    {
+      testGateway: async () => ({ ok: true, workerId: 'worker-new', kind: 'all' }),
+      runGatewayTick: async () => {},
+    }
+  );
+  assert.equal(okSave.ok, true);
+  assert.equal(okSave.settings.hasToken, true);
+  assert.equal(okSave.settings.gatewayWorkerId, 'worker-new');
+
+  const afterOk = await getSettings();
+  assert.equal(afterOk.gatewayUrl, 'http://127.0.0.1:8788');
+  assert.equal(afterOk.gatewayToken, 'ekw_new');
+  assert.equal(afterOk.gatewayWorkerId, 'worker-new');
+
+  let testCalledOnClear = false;
+  const cleared = await handleSettingsSave(
+    { gatewayToken: '' },
+    {
+      testGateway: async () => {
+        testCalledOnClear = true;
+        return { ok: true };
+      },
+      runGatewayTick: async () => {},
+    }
+  );
+  assert.equal(testCalledOnClear, false);
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.settings.hasToken, false);
+
+  const afterClear = await getSettings();
+  assert.equal(afterClear.gatewayToken, '');
+  assert.equal(afterClear.gatewayWorkerId, '');
+  assert.equal(afterClear.controlRevision, null);
+});
+
+test('runGatewayTick returns { ok: false, error } when Gateway check fails', async () => {
+  const mock = createChromeMock({
+    sync: {
+      unifiedSettings: {
+        gatewayAuto: true,
+        gatewayUrl: 'http://127.0.0.1:8787',
+        gatewayWorkerId: 'story-studio-1',
+        gatewayKind: 'all',
+      },
+    },
+    local: {
+      unifiedGatewayToken: 'ekw_test_token',
+    },
+  });
+  globalThis.chrome = mock.chrome;
+
+  const res = await runGatewayTick({
+    listArtifacts: async () => [],
+    inspectFlowWorkerState: async () => ({ tab: null, projectId: '', account: null, inventory: null, reason: '' }),
+    reportTelemetry: async () => {
+      throw new Error('Gateway request failed (503).');
+    },
+  });
+
+  assert.equal(res.ok, false);
+  assert.match(res.error, /503/);
+  assert.equal(mock.localStore.unifiedStatus.level, 'warn');
+});
+
+test('catalog helpers build schema-1 audio inventory and quote audio jobs', () => {
+  const inv = buildAudioInventory(
+    {
+      elevenlabs_web: {
+        complete: true,
+        models: [{ id: 'eleven_multilingual_v2', label: 'Multilingual v2' }],
+        voices: [{ id: 'voice_1', title: 'Aria' }],
+      },
+      fish: {
+        complete: false,
+        models: [{ id: 's2.1-pro' }],
+        voices: [{ id: 'v1' }],
+      },
+    },
+    1700000000000
+  );
+  assert.equal(inv.schema, 1);
+  assert.ok(inv.providers.elevenlabs_web);
+  assert.equal(inv.providers.fish, undefined);
+
+  const sha = 'b'.repeat(64);
+  const quote = quoteForJob(
+    { job: { kind: 'audio', provider: 'elevenlabs_web' }, payloadSha256: sha },
+    { provider: 'elevenlabs_web', accountId: 'elevenlabs_web.u1' }
+  );
+  assert.equal(quote.provider, 'elevenlabs_web');
+  assert.equal(quote.accountId, 'elevenlabs_web.u1');
+  assert.equal(quote.payloadSha256, sha);
+  assert.equal(quote.value, 0);
+  assert.equal(quote.source, 'audio.elevenlabs_web.free');
+
+  const mismatched = quoteForJob(
+    { job: { kind: 'audio', provider: 'fish' }, payloadSha256: sha },
+    { provider: 'elevenlabs_web', accountId: 'elevenlabs_web.u1' }
+  );
+  assert.equal(mismatched, null);
+});
