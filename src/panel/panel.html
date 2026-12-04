@@ -169,13 +169,20 @@
       <label class="field">
         <span>Gateway URL</span>
         <input id="cfg-url" type="url" placeholder="http://127.0.0.1:8787">
+        <p class="field-hint">On the same Mac as Gateway Studio KH: <code>http://127.0.0.1:8787</code>. A Gateway on another Mac needs that Mac's <code>https://</code> address.</p>
       </label>
       <label class="field">
         <span>Worker Token</span>
-        <input id="cfg-token" type="password" placeholder="Paste unified worker token (optional if seeded)">
+        <div class="token-row">
+          <input id="cfg-token" type="password" autocomplete="new-password" placeholder="Paste unified worker token (optional if seeded)">
+          <button class="ghost-btn sm" id="cfg-token-toggle" type="button">Show</button>
+          <button class="ghost-btn sm" id="cfg-token-copy" type="button">Copy</button>
+        </div>
+        <p class="field-hint">From <strong>Gateway Studio KH → Providers → Browser workers → Pair a worker</strong> (<code>ekw_…</code>). Seeded automatically when launched by Relay Studio KH.</p>
       </label>
       <div class="btn-row">
         <button class="primary-btn" id="cfg-save" type="button">Save &amp; Test</button>
+        <button class="ghost-btn" id="cfg-test" type="button">Test connection</button>
         <button class="ghost-btn" id="cfg-tick" type="button">Sync</button>
       </div>
       <p class="inline-note" id="cfg-msg" hidden></p>

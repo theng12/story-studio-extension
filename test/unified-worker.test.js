@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { selectPreferredFlowTab, projectIdFromUrl } from '../src/lib/flow-tabs.js';
 import { buildUnifiedInventory, quoteForJob, resolveOmniVideoKey } from '../src/lib/catalog.js';
 import { detectOpenProviders, resolveProvider } from '../src/lib/providers.js';
-import { runGatewayTick } from '../src/background.js';
+import { handleGatewayTest, handleRevealToken, handleSettingsSave, runGatewayTick } from '../src/background.js';
 
 function memoryStorage(initial = {}) {
   const data = { ...initial };
@@ -161,4 +161,46 @@ test('detectOpenProviders prefers active tab and resolveProvider honors auto vs 
   assert.equal(resolveProvider('image', 'flow', detectedByMode), 'flow');
   assert.equal(resolveProvider('audio', 'auto', detectedByMode), 'elevenlabs_web');
   assert.equal(resolveProvider('audio', 'fish', detectedByMode), 'fish');
+});
+
+test('gateway:testConnection tests candidate credentials without mutating saved settings, and settings:revealToken recovers saved token', async () => {
+  await withFakeChrome(async ({ local, sync }) => {
+    const beforeSync = await sync.get('unifiedSettings');
+    const beforeLocal = await local.get('unifiedGatewayToken');
+
+    const res = await handleGatewayTest(
+      { gatewayUrl: 'http://127.0.0.1:9999', gatewayToken: 'ekw_unsaved_probe' },
+      {
+        testGateway: async (candidate) => {
+          assert.equal(candidate.gatewayUrl, 'http://127.0.0.1:9999');
+          assert.equal(candidate.gatewayToken, 'ekw_unsaved_probe');
+          return { ok: true, workerId: 'probe-worker', kind: 'all' };
+        },
+      }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.matchesSaved, false);
+    assert.deepEqual(await sync.get('unifiedSettings'), beforeSync);
+    assert.deepEqual(await local.get('unifiedGatewayToken'), beforeLocal);
+
+    const savedRes = await handleGatewayTest({}, {
+      testGateway: async (candidate) => {
+        assert.equal(candidate.gatewayUrl, 'http://127.0.0.1:8787');
+        assert.equal(candidate.gatewayToken, 'ekw_test_unified');
+        return { ok: true, workerId: 'unified-1', kind: 'all' };
+      },
+    });
+    assert.equal(savedRes.ok, true);
+    assert.equal(savedRes.matchesSaved, true);
+    const verified = (await local.get('unifiedVerifiedConnection')).unifiedVerifiedConnection;
+    assert.equal(verified.workerId, 'unified-1');
+
+    const revealed = await handleRevealToken();
+    assert.equal(revealed.ok, true);
+    assert.equal(revealed.token, 'ekw_test_unified');
+
+    await handleSettingsSave({ gatewayToken: '' });
+    assert.equal((await handleRevealToken()).token, '');
+    assert.equal((await local.get('unifiedVerifiedConnection')).unifiedVerifiedConnection, undefined);
+  });
 });

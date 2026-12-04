@@ -24,6 +24,8 @@ const state = {
   videoDuration: 5,
   videoCount: 1,
   lastBannerText: '',
+  hasToken: false,
+  tokenFromStorage: false,
 };
 
 function isLoopbackHost(hostname) {
@@ -366,12 +368,18 @@ function renderState(res) {
   }
 
   const hasToken = Boolean(settings.hasToken);
+  const verified = Boolean(settings.connectionVerified);
+  state.hasToken = hasToken;
   const tokenBadge = $('cfg-token-badge');
   const workerBadge = $('cfg-worker-badge');
   const disconnectBtn = $('cfg-disconnect');
   if (tokenBadge) {
-    tokenBadge.textContent = hasToken ? 'Token saved' : 'Not paired';
-    tokenBadge.className = `status-badge ${hasToken ? 'ok' : 'muted'}`;
+    tokenBadge.textContent = !hasToken
+      ? 'Not paired'
+      : verified
+        ? 'Connected'
+        : 'Token saved · not verified';
+    tokenBadge.className = `status-badge ${!hasToken ? 'muted' : verified ? 'ok' : 'warn'}`;
   }
   if (workerBadge) {
     if (settings.gatewayWorkerId) {
@@ -538,6 +546,99 @@ $('run-btn').addEventListener('click', async () => {
   }
 });
 
+async function resolveTokenForAction() {
+  const typed = $('cfg-token').value.trim();
+  if (typed) return { token: typed, fromStorage: false };
+  if (!state.hasToken) return { token: '', fromStorage: false };
+  const res = await send({ type: 'settings:revealToken' });
+  return { token: String(res?.token || '').trim(), fromStorage: true };
+}
+
+function resetTokenInputVisibility() {
+  const input = $('cfg-token');
+  const toggle = $('cfg-token-toggle');
+  if (input) input.type = 'password';
+  if (toggle) toggle.textContent = 'Show';
+  if (state.tokenFromStorage && input) input.value = '';
+  state.tokenFromStorage = false;
+}
+
+$('cfg-token-toggle').addEventListener('click', async () => {
+  const input = $('cfg-token');
+  const toggle = $('cfg-token-toggle');
+  if (input.type === 'text') {
+    resetTokenInputVisibility();
+    return;
+  }
+  try {
+    const { token, fromStorage } = await resolveTokenForAction();
+    if (!token) {
+      showNote($('cfg-msg'), 'No worker token saved yet.', 'err');
+      return;
+    }
+    if (fromStorage) {
+      input.value = token;
+      state.tokenFromStorage = true;
+    }
+    input.type = 'text';
+    toggle.textContent = 'Hide';
+  } catch (err) {
+    showNote($('cfg-msg'), err.message, 'err');
+  }
+});
+
+$('cfg-token-copy').addEventListener('click', async () => {
+  try {
+    const { token } = await resolveTokenForAction();
+    if (!token) {
+      showNote($('cfg-msg'), 'No worker token saved yet.', 'err');
+      return;
+    }
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(token);
+      showNote($('cfg-msg'), 'Worker token copied.', 'ok');
+    } else {
+      const input = $('cfg-token');
+      const prevType = input.type;
+      const prevVal = input.value;
+      input.value = token;
+      input.type = 'text';
+      input.select();
+      document.execCommand?.('copy');
+      input.type = prevType;
+      input.value = prevVal;
+      showNote($('cfg-msg'), 'Worker token copied.', 'ok');
+    }
+  } catch (err) {
+    showNote($('cfg-msg'), err.message, 'err');
+  }
+});
+
+$('cfg-test').addEventListener('click', async () => {
+  $('cfg-test').disabled = true;
+  showNote($('cfg-msg'), 'Testing connection…');
+  try {
+    const gatewayUrl = $('cfg-url').value.trim();
+    await ensureGatewayHostPermission(gatewayUrl);
+    const typedToken = state.tokenFromStorage ? '' : $('cfg-token').value.trim();
+    const res = await send({
+      type: 'gateway:testConnection',
+      gatewayUrl,
+      ...(typedToken ? { gatewayToken: typedToken } : {}),
+    });
+    if (!res?.ok) throw new Error(res?.error || 'Connection test failed.');
+    const label = res.health
+      ? `Connected as ${res.health.workerId} (${res.health.kind})`
+      : 'Connected.';
+    showNote($('cfg-msg'), res.matchesSaved === false ? `${label} — unsaved changes` : label, 'ok');
+    await refresh();
+  } catch (err) {
+    showNote($('cfg-msg'), err.message, 'err');
+  } finally {
+    $('cfg-test').disabled = false;
+  }
+});
+
 $('cfg-save').addEventListener('click', async () => {
   $('cfg-save').disabled = true;
   showNote($('cfg-msg'), 'Testing connection…');
@@ -550,11 +651,14 @@ $('cfg-save').addEventListener('click', async () => {
       humanDelayMinSec: Number($('cfg-min-delay').value || 0),
       humanDelayMaxSec: Number($('cfg-max-delay').value || 0),
     };
-    const tok = $('cfg-token').value.trim();
+    const tok = state.tokenFromStorage ? '' : $('cfg-token').value.trim();
     if (tok) patch.gatewayToken = tok;
     const res = await send({ type: 'settings:save', patch });
     if (!res?.ok) throw new Error(res?.error || 'Could not save');
+    state.tokenFromStorage = false;
     $('cfg-token').value = '';
+    $('cfg-token').type = 'password';
+    $('cfg-token-toggle').textContent = 'Show';
     showNote($('cfg-msg'), res.health ? `Connected as ${res.health.workerId} (${res.health.kind})` : 'Saved.', 'ok');
     await refresh();
   } catch (err) {
@@ -573,7 +677,10 @@ $('cfg-disconnect').addEventListener('click', async () => {
       patch: { gatewayToken: '', gatewayWorkerId: '', gatewayKind: 'all' },
     });
     if (!res?.ok) throw new Error(res?.error || 'Could not disconnect');
+    state.tokenFromStorage = false;
     $('cfg-token').value = '';
+    $('cfg-token').type = 'password';
+    $('cfg-token-toggle').textContent = 'Show';
     showNote($('cfg-msg'), 'Disconnected.', 'ok');
     await refresh();
   } catch (err) {

@@ -9,6 +9,7 @@ import { deleteArtifact, listArtifacts, saveArtifact } from './lib/artifacts.js'
 const ALARM_NAME = 'unifiedGatewayTick';
 const STATUS_KEY = 'unifiedStatus';
 const RECENT_KEY = 'unifiedRecent';
+const VERIFIED_KEY = 'unifiedVerifiedConnection';
 
 let polling = false;
 let executing = false;
@@ -503,6 +504,15 @@ export async function runGatewayTick(deps = {}) {
       ...(openAudioProviders.length ? { audioProviders: openAudioProviders } : {}),
     };
     const tel = await sendTelemetry(settings, telemetry, accountPayload);
+    await storageLocalSet({
+      [VERIFIED_KEY]: {
+        gatewayUrl: settings.gatewayUrl,
+        gatewayToken: settings.gatewayToken,
+        workerId: settings.gatewayWorkerId || '',
+        kind: settings.gatewayKind || 'all',
+        verifiedAt: Date.now(),
+      },
+    });
 
     const dispatchPaused = tel?.control?.dispatchEnabled === false || tel?.control?.closeRequested === true;
     const revisionChanged = Boolean(tel?.control?.revision && tel.control.revision !== settings.controlRevision);
@@ -753,14 +763,26 @@ export async function handleSettingsSave(patch = {}, deps = {}) {
       gatewayWorkerId: health.workerId,
       gatewayKind: health.kind || 'all',
     });
+    await storageLocalSet({
+      [VERIFIED_KEY]: {
+        gatewayUrl: updated.gatewayUrl,
+        gatewayToken: nextToken,
+        workerId: health.workerId,
+        kind: health.kind || 'all',
+        verifiedAt: Date.now(),
+      },
+    });
     void triggerTick();
     return { ok: true, settings: sanitizeSettings(updated), health };
   }
 
-  if (clearingToken) {
-    safePatch.gatewayWorkerId = '';
-    safePatch.gatewayKind = 'all';
-    await storageLocalRemove('unifiedControlRevision');
+  if (clearingToken || clearingUrl) {
+    if (clearingToken) {
+      safePatch.gatewayWorkerId = '';
+      safePatch.gatewayKind = 'all';
+      await storageLocalRemove('unifiedControlRevision');
+    }
+    await storageLocalRemove(VERIFIED_KEY);
   }
   const saved = await persistSettings(safePatch);
   if (clearingToken) {
@@ -769,6 +791,40 @@ export async function handleSettingsSave(patch = {}, deps = {}) {
     void triggerTick();
   }
   return { ok: true, settings: sanitizeSettings(saved) };
+}
+
+export async function handleGatewayTest(payload = {}, deps = {}) {
+  const loadSettings = deps.getSettings || getSettings;
+  const checkGateway = deps.testGateway || testGateway;
+  const current = await loadSettings();
+  const rawUrl = payload?.gatewayUrl !== undefined ? String(payload.gatewayUrl).trim() : current.gatewayUrl;
+  const rawToken = payload?.gatewayToken !== undefined && String(payload.gatewayToken).trim()
+    ? String(payload.gatewayToken).trim()
+    : current.gatewayToken;
+  const candidate = normalizeSettings({ ...current, gatewayUrl: rawUrl }, rawToken);
+  const health = await checkGateway(candidate);
+  const matchesSaved =
+    candidate.gatewayUrl === current.gatewayUrl &&
+    candidate.gatewayToken === current.gatewayToken &&
+    Boolean(current.gatewayToken);
+  if (matchesSaved) {
+    await storageLocalSet({
+      [VERIFIED_KEY]: {
+        gatewayUrl: candidate.gatewayUrl,
+        gatewayToken: candidate.gatewayToken,
+        workerId: health.workerId,
+        kind: health.kind || 'all',
+        verifiedAt: Date.now(),
+      },
+    });
+  }
+  return { ok: true, health, matchesSaved };
+}
+
+export async function handleRevealToken(deps = {}) {
+  const loadSettings = deps.getSettings || getSettings;
+  const current = await loadSettings();
+  return { ok: true, token: current.gatewayToken || '' };
 }
 
 export function registerExtensionListeners() {
@@ -802,13 +858,20 @@ export function registerExtensionListeners() {
         const [inspected, allTabs, local, retained] = await Promise.all([
           inspectFlowWorkerState(settings),
           queryAllTabs(),
-          hasChromeStorageLocal() ? chrome.storage.local.get([STATUS_KEY, RECENT_KEY]).catch(() => ({})) : Promise.resolve({}),
+          hasChromeStorageLocal() ? chrome.storage.local.get([STATUS_KEY, RECENT_KEY, VERIFIED_KEY]).catch(() => ({})) : Promise.resolve({}),
           listArtifacts().catch(() => []),
         ]);
         const { open, detectedByMode } = detectOpenProviders(allTabs);
+        const verifiedRec = local[VERIFIED_KEY];
+        const connectionVerified = Boolean(
+          settings.gatewayToken &&
+          verifiedRec &&
+          verifiedRec.gatewayUrl === settings.gatewayUrl &&
+          verifiedRec.gatewayToken === settings.gatewayToken
+        );
         return {
           ok: true,
-          settings: sanitizeSettings(settings),
+          settings: { ...sanitizeSettings(settings), connectionVerified, verifiedAt: connectionVerified ? verifiedRec.verifiedAt : null },
           flow: {
             signedIn: !!inspected.account,
             projectId: inspected.projectId || settings.flowProjectId || '',
@@ -829,6 +892,14 @@ export function registerExtensionListeners() {
     }
     if (msg?.type === 'settings:save') {
       reply(handleSettingsSave(msg.patch || {}));
+      return true;
+    }
+    if (msg?.type === 'settings:revealToken') {
+      reply(handleRevealToken());
+      return true;
+    }
+    if (msg?.type === 'gateway:testConnection') {
+      reply(handleGatewayTest(msg));
       return true;
     }
     if (msg?.type === 'gateway:tick') {

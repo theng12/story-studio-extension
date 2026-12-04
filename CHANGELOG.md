@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.1
+- Add Show / Copy token recovery, a standalone Test connection button, saved-vs-verified connection badge states, and plain-English Gateway pairing hints in Connection Settings.
+
 ## 1.2.0
 - Add full Google Flow Video controls: Ingredients / Frames mode pills, Aspect Ratio pills (16:9 / 9:16), Resolution pills (360p / 720p), Output count pills (x1-x4), 3-15s Length slider for Omni 1.2 Flash (8s locked for Veo 3.1 Lite), and live attached-reference counter.
 - Replace extension icon and header badge with the new obsidian + blue/emerald Story Studio icon.
