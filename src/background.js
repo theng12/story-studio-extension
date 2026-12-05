@@ -11,15 +11,66 @@ const STATUS_KEY = 'unifiedStatus';
 const RECENT_KEY = 'unifiedRecent';
 const VERIFIED_KEY = 'unifiedVerifiedConnection';
 const QUOTA_CACHE_KEY = 'unifiedQuotaProbeCache';
+const COOLDOWN_STATE_KEY = 'unifiedCooldownState';
+const DEFAULT_PACING = { minSeconds: 5, maxSeconds: 15 };
+const FLOW_ERROR_7_MIN_SEC = 20;
+const FLOW_ERROR_7_MAX_SEC = 45;
 export const QUOTA_PROBE_INTERVAL_MS = 12 * 3600 * 1000;
 
 let polling = false;
 let executing = false;
 const quotaCacheMem = { controls: {}, probes: {} };
+const cooldownStateMem = { cooldownUntilMs: 0, reason: null, controlPacing: null, loaded: false };
 
 export function resetQuotaCacheForTests() {
   quotaCacheMem.controls = {};
   quotaCacheMem.probes = {};
+}
+
+export function resetCooldownStateForTests() {
+  cooldownStateMem.cooldownUntilMs = 0;
+  cooldownStateMem.reason = null;
+  cooldownStateMem.controlPacing = null;
+  cooldownStateMem.loaded = false;
+}
+
+export function isFlowError7(err) {
+  return /ogiZ0b|error\s*7|\bcode\s*[:=]\s*7\b/i.test(String(err?.message || err || ''));
+}
+
+export function resolvePacingRange({ controlPacing = null, settings = {} } = {}) {
+  if (
+    controlPacing &&
+    Number.isFinite(Number(controlPacing.minSeconds)) &&
+    Number.isFinite(Number(controlPacing.maxSeconds))
+  ) {
+    const minSeconds = Math.max(0, Number(controlPacing.minSeconds));
+    const maxSeconds = Math.max(minSeconds, Number(controlPacing.maxSeconds));
+    return { minSeconds, maxSeconds };
+  }
+  const minRaw = settings?.humanDelayMinSec;
+  const maxRaw = settings?.humanDelayMaxSec;
+  const minSeconds = Math.max(0, Number.isFinite(Number(minRaw)) ? Number(minRaw) : DEFAULT_PACING.minSeconds);
+  const maxSeconds = Math.max(
+    minSeconds,
+    Number.isFinite(Number(maxRaw)) ? Number(maxRaw) : DEFAULT_PACING.maxSeconds
+  );
+  return { minSeconds, maxSeconds };
+}
+
+export function computePostJobCooldownMs({
+  controlPacing = null,
+  settings = {},
+  error = null,
+  random = Math.random,
+} = {}) {
+  const raw = typeof random === 'function' ? Number(random()) : Math.random();
+  const r = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0;
+  if (error && isFlowError7(error)) {
+    return Math.round((FLOW_ERROR_7_MIN_SEC + r * (FLOW_ERROR_7_MAX_SEC - FLOW_ERROR_7_MIN_SEC)) * 1000);
+  }
+  const { minSeconds, maxSeconds } = resolvePacingRange({ controlPacing, settings });
+  return Math.round((minSeconds + r * (maxSeconds - minSeconds)) * 1000);
 }
 
 export function shouldSkipCreditProbe(quotaCtrl, cachedProbe, now = Date.now()) {
@@ -433,7 +484,9 @@ function buildWorkerState({
   paused = false,
   attention = false,
   nextEligibleAt = null,
+  pacingCooldownUntil = null,
   controlRevision = null,
+  pacing = null,
   settings,
 }) {
   return {
@@ -444,8 +497,9 @@ function buildWorkerState({
     paused,
     attention,
     nextEligibleAt,
+    pacingCooldownUntil,
     controlRevision,
-    pacing: { minSeconds: settings.humanDelayMinSec, maxSeconds: settings.humanDelayMaxSec },
+    pacing: pacing || resolvePacingRange({ settings }),
   };
 }
 
@@ -511,13 +565,23 @@ export async function runGatewayTick(deps = {}) {
 
     await retryPendingDeliveries(settings, deps);
     const nowMs = typeof deps.nowMs === 'function' ? deps.nowMs() : Date.now();
-    const storedQuota = hasChromeStorageLocal()
-      ? (await chrome.storage.local.get([QUOTA_CACHE_KEY]).catch(() => ({})))[QUOTA_CACHE_KEY]
-      : null;
+    const storedData = hasChromeStorageLocal()
+      ? await chrome.storage.local.get([QUOTA_CACHE_KEY, COOLDOWN_STATE_KEY]).catch(() => ({}))
+      : {};
+    const storedQuota = storedData[QUOTA_CACHE_KEY];
     if (storedQuota && typeof storedQuota === 'object') {
       if (storedQuota.controls) Object.assign(quotaCacheMem.controls, storedQuota.controls);
       if (storedQuota.probes) Object.assign(quotaCacheMem.probes, storedQuota.probes);
     }
+    const storedCooldown = storedData[COOLDOWN_STATE_KEY];
+    if (hasChromeStorageLocal()) {
+      cooldownStateMem.cooldownUntilMs = Number(storedCooldown?.cooldownUntilMs || 0);
+      cooldownStateMem.reason = storedCooldown?.reason || null;
+      cooldownStateMem.controlPacing = storedCooldown?.controlPacing || null;
+    }
+    const activePacing = resolvePacingRange({ controlPacing: cooldownStateMem.controlPacing, settings });
+    const inCooldown = cooldownStateMem.cooldownUntilMs > nowMs;
+    const cooldownIso = inCooldown ? new Date(cooldownStateMem.cooldownUntilMs).toISOString() : null;
     const skipCreditProbeByProvider = {};
     for (const prov of ['flow', 'elevenlabs_web', 'fish']) {
       skipCreditProbeByProvider[prov] = shouldSkipCreditProbe(
@@ -577,8 +641,10 @@ export async function runGatewayTick(deps = {}) {
       observedAt,
       paused: false,
       attention: !primaryAccount,
-      nextEligibleAt: primaryAccount ? observedAt : null,
+      nextEligibleAt: primaryAccount ? (cooldownIso || observedAt) : null,
+      pacingCooldownUntil: primaryAccount ? cooldownIso : null,
       controlRevision: settings.controlRevision || null,
+      pacing: activePacing,
       settings,
     });
     const accountPayload = primaryAccount ? { ...workerStateFields } : null;
@@ -590,9 +656,26 @@ export async function runGatewayTick(deps = {}) {
       ...(openAudioProviders.length ? { audioProviders: openAudioProviders } : {}),
     };
     const tel = await sendTelemetry(settings, telemetry, accountPayload);
+    let persistCooldown = false;
+    if (tel?.control?.pacing && Number.isFinite(Number(tel.control.pacing.minSeconds)) && Number.isFinite(Number(tel.control.pacing.maxSeconds))) {
+      cooldownStateMem.controlPacing = {
+        minSeconds: Number(tel.control.pacing.minSeconds),
+        maxSeconds: Number(tel.control.pacing.maxSeconds),
+      };
+      persistCooldown = true;
+    }
     if (tel?.control?.quota && primaryAccount?.provider) {
       quotaCacheMem.controls[primaryAccount.provider] = tel.control.quota;
       await storageLocalSet({ [QUOTA_CACHE_KEY]: { controls: quotaCacheMem.controls, probes: quotaCacheMem.probes } });
+    }
+    if (persistCooldown) {
+      await storageLocalSet({
+        [COOLDOWN_STATE_KEY]: {
+          cooldownUntilMs: cooldownStateMem.cooldownUntilMs,
+          reason: cooldownStateMem.reason,
+          controlPacing: cooldownStateMem.controlPacing,
+        },
+      });
     }
     await storageLocalSet({
       [VERIFIED_KEY]: {
@@ -615,12 +698,12 @@ export async function runGatewayTick(deps = {}) {
       if (revisionChanged) telemetry.state.controlRevision = tel.control.revision;
       if (dispatchPaused) telemetry.state.paused = true;
       telemetry.state.observedAt = bumpObservedAt;
-      if (telemetry.state.nextEligibleAt) telemetry.state.nextEligibleAt = bumpObservedAt;
+      if (telemetry.state.nextEligibleAt && !cooldownIso) telemetry.state.nextEligibleAt = bumpObservedAt;
       if (accountPayload) {
         if (revisionChanged) accountPayload.controlRevision = tel.control.revision;
         if (dispatchPaused) accountPayload.paused = true;
         accountPayload.observedAt = bumpObservedAt;
-        if (accountPayload.nextEligibleAt) accountPayload.nextEligibleAt = bumpObservedAt;
+        if (accountPayload.nextEligibleAt && !cooldownIso) accountPayload.nextEligibleAt = bumpObservedAt;
       }
       if (dispatchPaused || (!inspected.account && !hasOpenAudio)) {
         await sendTelemetry(settings, telemetry, accountPayload).catch(() => {});
@@ -635,8 +718,19 @@ export async function runGatewayTick(deps = {}) {
       await setStatus(inspected.reason || 'Waiting for Flow workspace tab.', 'warn');
       return { ok: true };
     }
+    if (inCooldown) {
+      const remainSec = Math.max(1, Math.ceil((cooldownStateMem.cooldownUntilMs - nowMs) / 1000));
+      await setStatus(
+        cooldownStateMem.reason === 'flow_error_7'
+          ? `Flow backoff (${remainSec}s)…`
+          : `Pacing cooldown (${remainSec}s)…`,
+        'info'
+      );
+      return { ok: true, coolingDown: true };
+    }
 
     const audioInventory = audioState?.audioInventory || (hasOpenAudio ? { schema: 1, providers: {} } : undefined);
+    const updatedPacing = resolvePacingRange({ controlPacing: cooldownStateMem.controlPacing, settings });
     const claimCandidates = [{ account: accountPayload, telemetry, audioInventory }];
     for (const audioAcc of audioAccounts) {
       if (primaryAccount && audioAcc.provider === primaryAccount.provider && audioAcc.accountId === primaryAccount.accountId) {
@@ -648,8 +742,10 @@ export async function runGatewayTick(deps = {}) {
         observedAt: candObservedAt,
         paused: false,
         attention: false,
-        nextEligibleAt: candObservedAt,
+        nextEligibleAt: cooldownIso || candObservedAt,
+        pacingCooldownUntil: cooldownIso,
         controlRevision: settings.controlRevision || null,
+        pacing: updatedPacing,
         settings,
       });
       claimCandidates.push({
@@ -672,6 +768,19 @@ export async function runGatewayTick(deps = {}) {
         if (quote) {
           claim = await sendClaim(settings, cand.telemetry, cand.account, quote, cand.audioInventory);
         }
+      }
+      if (claim?.control?.pacing && Number.isFinite(Number(claim.control.pacing.minSeconds)) && Number.isFinite(Number(claim.control.pacing.maxSeconds))) {
+        cooldownStateMem.controlPacing = {
+          minSeconds: Number(claim.control.pacing.minSeconds),
+          maxSeconds: Number(claim.control.pacing.maxSeconds),
+        };
+        await storageLocalSet({
+          [COOLDOWN_STATE_KEY]: {
+            cooldownUntilMs: cooldownStateMem.cooldownUntilMs,
+            reason: cooldownStateMem.reason,
+            controlPacing: cooldownStateMem.controlPacing,
+          },
+        });
       }
       if (claim?.control?.quota && cand?.account?.provider) {
         quotaCacheMem.controls[cand.account.provider] = claim.control.quota;
@@ -699,6 +808,7 @@ export async function runGatewayTick(deps = {}) {
 
     executing = true;
     await setStatus(`Running ${job.kind}: ${String(job.jobId).slice(0, 10)}…`, 'running');
+    let jobError = null;
     try {
       let output;
       if (job.kind === 'image') {
@@ -720,15 +830,36 @@ export async function runGatewayTick(deps = {}) {
       await setStatus(`Completed ${job.kind} ${String(job.jobId).slice(0, 10)}`, 'ok');
       return { ok: true, jobId: job.jobId, kind: job.kind };
     } catch (err) {
+      jobError = err;
       const ambiguous = err?.ambiguous === false ? false : true;
       await sendFailure(settings, job.jobId, err, ambiguous).catch(() => {});
       await setStatus(`${job.kind} failed: ${err.message}`, 'err');
       return { ok: false, error: err.message || String(err), jobId: job.jobId };
     } finally {
       executing = false;
+      const finishedMs = typeof deps.nowMs === 'function' ? deps.nowMs() : Date.now();
+      const delayMs = computePostJobCooldownMs({
+        controlPacing: cooldownStateMem.controlPacing,
+        settings,
+        error: jobError,
+      });
+      if (delayMs > 0) {
+        cooldownStateMem.cooldownUntilMs = finishedMs + delayMs;
+        cooldownStateMem.reason = jobError && isFlowError7(jobError) ? 'flow_error_7' : 'pacing';
+        await storageLocalSet({
+          [COOLDOWN_STATE_KEY]: {
+            cooldownUntilMs: cooldownStateMem.cooldownUntilMs,
+            reason: cooldownStateMem.reason,
+            controlPacing: cooldownStateMem.controlPacing,
+          },
+        });
+      } else {
+        cooldownStateMem.cooldownUntilMs = 0;
+        cooldownStateMem.reason = null;
+      }
       if (!deps.claimJob) {
-        const jitterMs = Math.round(1500 + Math.random() * 2000);
-        setTimeout(() => void runGatewayTick(), jitterMs);
+        const scheduleMs = Math.max(delayMs, 500);
+        setTimeout(() => void runGatewayTick(), scheduleMs);
       }
     }
   } catch (err) {

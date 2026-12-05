@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.4
+- Replace the fixed post-job delay with randomized Gateway `control.pacing` (`minSeconds`–`maxSeconds`), falling back to panel `humanDelayMinSec`–`humanDelayMaxSec`.
+- Enforce post-job pacing cooldown across ticks with persistent `unifiedCooldownState`, `pacingCooldownUntil` telemetry, and `20–45s` randomized backoff on Google Flow `ogiZ0b` (`error 7`) rejects.
+
 ## 1.2.3
 - Probe ElevenLabs (`/v1/user/subscription`) and Fish Audio (`/wallet/self/api-credit`) character/credit balances, reset timestamps, and plan tiers, tagging Flow as `daily` and ElevenLabs/Fish Audio as `monthly`.
 - Forward `limit: true` and exact `ambiguous` state on quota/429 failures so Gateway immediately marks exhausted accounts and re-queues work to healthy workers.

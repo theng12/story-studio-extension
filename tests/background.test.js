@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { handleSettingsSave, runGatewayTick } from '../src/background.js';
+import {
+  computePostJobCooldownMs,
+  handleSettingsSave,
+  isFlowError7,
+  resetCooldownStateForTests,
+  runGatewayTick,
+} from '../src/background.js';
 import { buildAudioInventory, quoteForJob } from '../src/lib/catalog.js';
 import { getSettings } from '../src/lib/config.js';
 
@@ -440,4 +446,129 @@ test('catalog helpers build schema-1 audio inventory and quote audio jobs', () =
     { provider: 'elevenlabs_web', accountId: 'elevenlabs_web.u1' }
   );
   assert.equal(mismatched, null);
+});
+
+test('pacing uses control.pacing, falls back to settings, and applies 20-45s backoff on ogiZ0b error 7', () => {
+  assert.equal(isFlowError7(new Error('Flow rejected: ogiZ0b (error 7)')), true);
+  assert.equal(isFlowError7(new Error('network timeout')), false);
+
+  assert.equal(
+    computePostJobCooldownMs({
+      controlPacing: { minSeconds: 5, maxSeconds: 15 },
+      settings: { humanDelayMinSec: 2, humanDelayMaxSec: 4 },
+      random: () => 0.5,
+    }),
+    10000
+  );
+  assert.equal(
+    computePostJobCooldownMs({
+      controlPacing: null,
+      settings: { humanDelayMinSec: 2, humanDelayMaxSec: 6 },
+      random: () => 0.5,
+    }),
+    4000
+  );
+  assert.equal(
+    computePostJobCooldownMs({
+      controlPacing: { minSeconds: 5, maxSeconds: 15 },
+      settings: { humanDelayMinSec: 2, humanDelayMaxSec: 4 },
+      error: new Error('ogiZ0b: error 7 rate limit'),
+      random: () => 0,
+    }),
+    20000
+  );
+  assert.equal(
+    computePostJobCooldownMs({
+      controlPacing: { minSeconds: 5, maxSeconds: 15 },
+      settings: { humanDelayMinSec: 2, humanDelayMaxSec: 4 },
+      error: new Error('code: 7'),
+      random: () => 1,
+    }),
+    45000
+  );
+});
+
+test('runGatewayTick enforces post-job pacing & error 7 cooldown in telemetry and skips claimJob', async () => {
+  resetCooldownStateForTests();
+  try {
+    let now = 1_700_000_000_000;
+    const mock = createChromeMock({
+      sync: {
+        unifiedSettings: {
+          gatewayAuto: true,
+          gatewayUrl: 'http://127.0.0.1:8787',
+          gatewayWorkerId: 'story-studio-1',
+          gatewayKind: 'all',
+          humanDelayMinSec: 2,
+          humanDelayMaxSec: 5,
+        },
+      },
+      local: {
+        unifiedGatewayToken: 'ekw_test_token',
+      },
+    });
+    globalThis.chrome = mock.chrome;
+
+    let claims = 0;
+    const telemetrySeen = [];
+    const baseDeps = {
+      nowMs: () => now,
+      listArtifacts: async () => [],
+      saveArtifact: async () => {},
+      deleteArtifact: async () => {},
+      detectOpenProviders: () => ({ open: new Set(['elevenlabs_web']) }),
+      inspectFlowWorkerState: async () => ({ tab: null, projectId: '', account: null, inventory: null, reason: '' }),
+      inspectAudioWorkerState: async () => ({
+        accounts: [{
+          schema: 1,
+          provider: 'elevenlabs_web',
+          accountId: 'elevenlabs_web.u1',
+          source: 'audio.elevenlabs_web',
+          observedAt: new Date(now - 50).toISOString(),
+          connection: 'connected',
+          signIn: 'signed_in',
+          readiness: 'ready',
+        }],
+        audioInventory: { schema: 1, providers: { elevenlabs_web: { complete: true, models: [], voices: [] } } },
+      }),
+      reportTelemetry: async (_s, tel) => {
+        telemetrySeen.push(tel);
+        return { control: { dispatchEnabled: true, pacing: { minSeconds: 8, maxSeconds: 8 } } };
+      },
+      claimJob: async () => {
+        claims += 1;
+        return { job: { jobId: `job-${claims}`, kind: 'audio', provider: 'elevenlabs_web', text: 'hi' } };
+      },
+      executeAudioJob: async () => {
+        throw Object.assign(new Error('Flow rejected: ogiZ0b (error 7)'), { ambiguous: false });
+      },
+      reportFailure: async () => {},
+    };
+
+    const first = await runGatewayTick(baseDeps);
+    assert.equal(first.ok, false);
+    assert.equal(claims, 1);
+
+    // 10s later, still within 20-45s error-7 backoff -> sends telemetry with pacingCooldownUntil & skips claimJob.
+    now += 10_000;
+    const second = await runGatewayTick(baseDeps);
+    assert.equal(second.ok, true);
+    assert.equal(second.coolingDown, true);
+    assert.equal(claims, 1);
+    const secondState = telemetrySeen[telemetrySeen.length - 1].state;
+    assert.ok(Date.parse(secondState.pacingCooldownUntil) > now);
+    assert.equal(secondState.nextEligibleAt, secondState.pacingCooldownUntil);
+
+    // 50s later, cooldown expired -> allowed to claim again.
+    now += 50_000;
+    const third = await runGatewayTick({
+      ...baseDeps,
+      executeAudioJob: async () => ({ buffer: new ArrayBuffer(4), mediaType: 'audio/mpeg' }),
+      reportResult: async () => {},
+    });
+    assert.equal(third.ok, true);
+    assert.equal(claims, 2);
+  } finally {
+    resetCooldownStateForTests();
+  }
 });
