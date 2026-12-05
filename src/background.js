@@ -10,9 +10,28 @@ const ALARM_NAME = 'unifiedGatewayTick';
 const STATUS_KEY = 'unifiedStatus';
 const RECENT_KEY = 'unifiedRecent';
 const VERIFIED_KEY = 'unifiedVerifiedConnection';
+const QUOTA_CACHE_KEY = 'unifiedQuotaProbeCache';
+export const QUOTA_PROBE_INTERVAL_MS = 12 * 3600 * 1000;
 
 let polling = false;
 let executing = false;
+const quotaCacheMem = { controls: {}, probes: {} };
+
+export function resetQuotaCacheForTests() {
+  quotaCacheMem.controls = {};
+  quotaCacheMem.probes = {};
+}
+
+export function shouldSkipCreditProbe(quotaCtrl, cachedProbe, now = Date.now()) {
+  if (!quotaCtrl || quotaCtrl.state !== 'exhausted') return false;
+  const resetAtMs = quotaCtrl.resetAt != null ? Number(quotaCtrl.resetAt) * 1000 : null;
+  if (resetAtMs != null && Number.isFinite(resetAtMs) && now >= resetAtMs) return false;
+  const lastProbeMs = cachedProbe?.observedAtMs ? Number(cachedProbe.observedAtMs) : 0;
+  const recheckMs = quotaCtrl.recheckRequestedAt != null ? Number(quotaCtrl.recheckRequestedAt) * 1000 : 0;
+  if (recheckMs > lastProbeMs) return false;
+  const intervalMs = Math.max(60, Number(quotaCtrl.probeIntervalSeconds || QUOTA_PROBE_INTERVAL_MS / 1000)) * 1000;
+  return lastProbeMs > 0 && now - lastProbeMs < intervalMs;
+}
 
 function base64ToArrayBuffer(b64) {
   const bin = atob(b64);
@@ -95,7 +114,7 @@ export async function runFlow(tabId, op, payload = {}, settings = null) {
   return result.result;
 }
 
-export async function inspectFlowWorkerState(settings = null) {
+export async function inspectFlowWorkerState(settings = null, options = {}) {
   const cfg = settings || (await getSettings());
   const tabs = await chrome.tabs.query({ url: `${FLOW_WORKSPACE_URL}/*` });
   const tab = selectPreferredFlowTab(tabs);
@@ -110,7 +129,7 @@ export async function inspectFlowWorkerState(settings = null) {
   }
   let pageState = { signedIn: false, accountId: '', projectId: projectIdFromUrl(tab.url), credits: null };
   try {
-    pageState = await runFlow(tab.id, 'inspectState', {}, cfg);
+    pageState = await runFlow(tab.id, 'inspectState', { skipCreditProbe: Boolean(options?.skipCreditProbe) }, cfg);
   } catch {
     // Tab may still be loading
   }
@@ -143,6 +162,7 @@ export async function inspectFlowWorkerState(settings = null) {
     connection: 'connected',
     signIn: 'signed_in',
     readiness: 'ready',
+    quotaCadence: 'daily',
     balance: pageState.credits || null,
   };
   const inventory = buildUnifiedInventory({ signedIn: true, projectId, observedAt });
@@ -303,7 +323,12 @@ async function executeAudioJob({ job }) {
     speed: job.speed ?? 1,
     model: job.model,
   });
-  if (!res?.ok || !res.base64) throw new Error(res?.error || 'Audio generation failed.');
+  if (!res?.ok || !res.base64) {
+    throw Object.assign(new Error(res?.error || 'Audio generation failed.'), {
+      limit: Boolean(res?.limit),
+      ambiguous: res?.ambiguous === false ? false : true,
+    });
+  }
   return { buffer: base64ToArrayBuffer(res.base64), mediaType: res.mime || 'audio/mpeg' };
 }
 
@@ -356,8 +381,9 @@ export async function inspectAudioWorkerState(allTabs = [], deps = {}) {
     const tab = matching.find((t) => t.status === 'complete') || matching[0];
     if (!sendMessage || tab?.id == null) continue;
     const prefix = providerId === 'fish' ? 'fish' : 'eleven';
+    const skipProbe = Boolean(deps?.skipCreditProbeByProvider?.[providerId]);
     const [accRes, invRes] = await Promise.all([
-      sendMessage(tab.id, { type: `${prefix}:account` }).catch(() => null),
+      sendMessage(tab.id, { type: `${prefix}:account`, skipCreditProbe: skipProbe }).catch(() => null),
       sendMessage(tab.id, { type: `${prefix}:inventory` }).catch(() => null),
     ]);
     if (accRes?.ok && accRes.raw?.signedIn && accRes.raw?.accountId) {
@@ -370,7 +396,10 @@ export async function inspectAudioWorkerState(allTabs = [], deps = {}) {
         connection: 'connected',
         signIn: 'signed_in',
         readiness: 'ready',
-        balance: null,
+        quotaCadence: accRes.raw.quotaCadence || 'monthly',
+        balance: accRes.raw.balance || null,
+        ...(accRes.raw.resetAt ? { resetAt: accRes.raw.resetAt } : {}),
+        ...(accRes.raw.plan ? { plan: accRes.raw.plan } : {}),
       });
     }
     if (invRes?.ok && invRes.raw) {
@@ -481,14 +510,50 @@ export async function runGatewayTick(deps = {}) {
     }
 
     await retryPendingDeliveries(settings, deps);
+    const nowMs = typeof deps.nowMs === 'function' ? deps.nowMs() : Date.now();
+    const storedQuota = hasChromeStorageLocal()
+      ? (await chrome.storage.local.get([QUOTA_CACHE_KEY]).catch(() => ({})))[QUOTA_CACHE_KEY]
+      : null;
+    if (storedQuota && typeof storedQuota === 'object') {
+      if (storedQuota.controls) Object.assign(quotaCacheMem.controls, storedQuota.controls);
+      if (storedQuota.probes) Object.assign(quotaCacheMem.probes, storedQuota.probes);
+    }
+    const skipCreditProbeByProvider = {};
+    for (const prov of ['flow', 'elevenlabs_web', 'fish']) {
+      skipCreditProbeByProvider[prov] = shouldSkipCreditProbe(
+        quotaCacheMem.controls[prov],
+        quotaCacheMem.probes[prov],
+        nowMs,
+      );
+    }
     const [inspected, allTabs] = await Promise.all([
-      (deps.inspectFlowWorkerState || inspectFlowWorkerState)(settings),
+      (deps.inspectFlowWorkerState || inspectFlowWorkerState)(settings, {
+        skipCreditProbe: skipCreditProbeByProvider.flow,
+      }),
       queryAllTabs(deps),
     ]);
     const { open: openProviders } = (deps.detectOpenProviders || detectOpenProviders)(allTabs);
-    const audioState = await inspectAudioWorkerState(allTabs, deps);
+    const audioState = await inspectAudioWorkerState(allTabs, { ...deps, skipCreditProbeByProvider });
     const openAudioProviders = ['fish', 'elevenlabs_web'].filter((id) => openProviders.has(id));
     const audioAccounts = Array.isArray(audioState?.accounts) ? audioState.accounts : [];
+    for (const acc of [inspected.account, ...audioAccounts]) {
+      if (!acc?.provider) continue;
+      if (skipCreditProbeByProvider[acc.provider]) {
+        const cached = quotaCacheMem.probes[acc.provider];
+        if (cached) {
+          if (!acc.balance && cached.balance) acc.balance = cached.balance;
+          if (!acc.resetAt && cached.resetAt) acc.resetAt = cached.resetAt;
+          if (!acc.plan && cached.plan) acc.plan = cached.plan;
+        }
+      } else if (acc.balance || acc.plan || acc.resetAt) {
+        quotaCacheMem.probes[acc.provider] = {
+          observedAtMs: nowMs,
+          balance: acc.balance || null,
+          resetAt: acc.resetAt || null,
+          plan: acc.plan || null,
+        };
+      }
+    }
     const hasOpenAudio = openAudioProviders.length > 0 || audioAccounts.length > 0;
     const primaryAccount = inspected.account || audioAccounts[0] || null;
 
@@ -525,6 +590,10 @@ export async function runGatewayTick(deps = {}) {
       ...(openAudioProviders.length ? { audioProviders: openAudioProviders } : {}),
     };
     const tel = await sendTelemetry(settings, telemetry, accountPayload);
+    if (tel?.control?.quota && primaryAccount?.provider) {
+      quotaCacheMem.controls[primaryAccount.provider] = tel.control.quota;
+      await storageLocalSet({ [QUOTA_CACHE_KEY]: { controls: quotaCacheMem.controls, probes: quotaCacheMem.probes } });
+    }
     await storageLocalSet({
       [VERIFIED_KEY]: {
         gatewayUrl: settings.gatewayUrl,
@@ -604,6 +673,10 @@ export async function runGatewayTick(deps = {}) {
           claim = await sendClaim(settings, cand.telemetry, cand.account, quote, cand.audioInventory);
         }
       }
+      if (claim?.control?.quota && cand?.account?.provider) {
+        quotaCacheMem.controls[cand.account.provider] = claim.control.quota;
+        await storageLocalSet({ [QUOTA_CACHE_KEY]: { controls: quotaCacheMem.controls, probes: quotaCacheMem.probes } });
+      }
       if (claim?.job) {
         job = claim.job;
         break;
@@ -647,13 +720,15 @@ export async function runGatewayTick(deps = {}) {
       await setStatus(`Completed ${job.kind} ${String(job.jobId).slice(0, 10)}`, 'ok');
       return { ok: true, jobId: job.jobId, kind: job.kind };
     } catch (err) {
-      await sendFailure(settings, job.jobId, err, true).catch(() => {});
+      const ambiguous = err?.ambiguous === false ? false : true;
+      await sendFailure(settings, job.jobId, err, ambiguous).catch(() => {});
       await setStatus(`${job.kind} failed: ${err.message}`, 'err');
       return { ok: false, error: err.message || String(err), jobId: job.jobId };
     } finally {
       executing = false;
       if (!deps.claimJob) {
-        setTimeout(() => void runGatewayTick(), 1500);
+        const jitterMs = Math.round(1500 + Math.random() * 2000);
+        setTimeout(() => void runGatewayTick(), jitterMs);
       }
     }
   } catch (err) {

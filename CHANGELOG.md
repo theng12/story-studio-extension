@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3
+- Probe ElevenLabs (`/v1/user/subscription`) and Fish Audio (`/wallet/self/api-credit`) character/credit balances, reset timestamps, and plan tiers, tagging Flow as `daily` and ElevenLabs/Fish Audio as `monthly`.
+- Forward `limit: true` and exact `ambiguous` state on quota/429 failures so Gateway immediately marks exhausted accounts and re-queues work to healthy workers.
+- Back off credit/subscription probes to once every 12 hours while Gateway marks an account `exhausted` before reset, waking immediately on reset expiry or Gateway **Recheck**.
+- Add 1.5–3.5s randomized post-job poll jitter for fairer burst distribution across parallel profiles.
+
 ## 1.2.2
 - Raise Google Flow image (`BELUGA` / `HARBOR_SEAL`) `maxReferenceImages` from 4 to 16 (live-verified against Flow `generateImage` RPC).
 - Preserve uploaded reference MIME file extensions (`.jpg` / `.webp` / `.png`) and assert every reference upload returns a valid `mediaId` before submitting `generateImage` or `submitVideo`.

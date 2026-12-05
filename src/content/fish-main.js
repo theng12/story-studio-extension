@@ -119,13 +119,42 @@
       return typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,100}$/.test(id) ? id : null;
     } catch { return null; }
   };
-  async function account() {
+  async function account(payload = {}) {
     const value = token();
     if (!value) throw new Error('Not signed into fish.audio — open fish.audio and log in.');
     const subject = jwtSubject(value);
-    if (subject) return { accountId: `fish.${subject}`, signedIn: true };
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-    return { accountId: `fish.${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 40)}`, signedIn: true };
+    let accountId;
+    if (subject) {
+      accountId = `fish.${subject}`;
+    } else {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+      accountId = `fish.${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 40)}`;
+    }
+    const out = { accountId, signedIn: true, quotaCadence: 'monthly' };
+    if (!payload?.skipCreditProbe) {
+      try {
+        const r = await fetch(`${API}/wallet/self/api-credit`, {
+          headers: { Authorization: `Bearer ${value}` },
+        });
+        if (r.ok) {
+          const j = await r.json();
+          const rawCredit = j?.credit ?? j?.balance ?? j?.remaining;
+          const numeric = Number(rawCredit);
+          if (Number.isFinite(numeric) && numeric >= 0) {
+            out.balance = {
+              value: numeric,
+              unit: 'credits',
+              source: 'fish.wallet',
+              observedAt: new Date().toISOString(),
+            };
+          }
+          if (typeof j?.plan === 'string' && j.plan.trim()) out.plan = j.plan.trim().slice(0, 120);
+        }
+      } catch {
+        // Credit probe is best-effort; never fail signed-in identity.
+      }
+    }
+    return out;
   }
 
   window.__STORY_STUDIO_BRIDGE__.createMainBridge({ requestKind: REQ, responseKind: RES, handlers: { inventory, generate, account } });

@@ -109,6 +109,7 @@ export async function reportFailure(settings, jobId, error, ambiguous = true) {
     json: {
       error: String(error?.message || error || 'Worker failed').slice(0, 500),
       ambiguous: ambiguous !== false,
+      ...(error?.limit ? { limit: true } : {}),
     },
   });
 }

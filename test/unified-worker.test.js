@@ -3,7 +3,17 @@ import assert from 'node:assert/strict';
 import { selectPreferredFlowTab, projectIdFromUrl } from '../src/lib/flow-tabs.js';
 import { buildUnifiedInventory, quoteForJob, resolveOmniVideoKey } from '../src/lib/catalog.js';
 import { detectOpenProviders, resolveProvider } from '../src/lib/providers.js';
-import { handleGatewayTest, handleRevealToken, handleSettingsSave, runGatewayTick } from '../src/background.js';
+import {
+  QUOTA_PROBE_INTERVAL_MS,
+  handleGatewayTest,
+  handleRevealToken,
+  handleSettingsSave,
+  inspectAudioWorkerState,
+  resetQuotaCacheForTests,
+  runGatewayTick,
+  shouldSkipCreditProbe,
+} from '../src/background.js';
+import { reportFailure } from '../src/lib/gateway-client.js';
 
 function memoryStorage(initial = {}) {
   const data = { ...initial };
@@ -265,4 +275,160 @@ test('runGatewayTick uploads image references with mime extensions and preserves
     assert.deepEqual(sentInputs, ['media_1', 'media_2']);
     assert.deepEqual(delivered, ['job_img_refs_1']);
   });
+});
+
+test('shouldSkipCreditProbe honors 12h backoff, resetAt expiry, and manual recheck', () => {
+  const now = 1_800_000_000_000;
+  const resetAtSec = (now + 24 * 3600 * 1000) / 1000;
+  const recentProbe = { observedAtMs: now - 3600 * 1000 };
+
+  assert.equal(shouldSkipCreditProbe({ state: 'ok' }, recentProbe, now), false);
+  assert.equal(
+    shouldSkipCreditProbe({ state: 'exhausted', resetAt: resetAtSec, probeIntervalSeconds: 43200 }, recentProbe, now),
+    true,
+  );
+  // 12 hours elapsed -> probe again
+  assert.equal(
+    shouldSkipCreditProbe(
+      { state: 'exhausted', resetAt: resetAtSec, probeIntervalSeconds: 43200 },
+      { observedAtMs: now - QUOTA_PROBE_INTERVAL_MS - 1 },
+      now,
+    ),
+    false,
+  );
+  // resetAt reached -> probe again
+  assert.equal(
+    shouldSkipCreditProbe({ state: 'exhausted', resetAt: (now - 1000) / 1000, probeIntervalSeconds: 43200 }, recentProbe, now),
+    false,
+  );
+  // Manual Recheck requested after last probe -> probe immediately
+  assert.equal(
+    shouldSkipCreditProbe(
+      { state: 'exhausted', resetAt: resetAtSec, probeIntervalSeconds: 43200, recheckRequestedAt: (now - 60_000) / 1000 },
+      recentProbe,
+      now,
+    ),
+    false,
+  );
+});
+
+test('runGatewayTick skips Flow credit probe during 12h exhausted backoff and resumes on recheckRequestedAt', async () => {
+  await withFakeChrome(async () => {
+    resetQuotaCacheForTests();
+    const probeCalls = [];
+    let currentNow = 1_800_000_000_000;
+    let recheckAtSec = null;
+    const resetAtSec = (currentNow + 24 * 3600 * 1000) / 1000;
+
+    chrome.tabs.query = async ({ url }) => (url && String(url).includes('flow.google.com') ? [{ id: 21, status: 'complete', url: 'https://flow.google.com/project/proj-q' }] : []);
+    chrome.scripting.executeScript = async ({ args }) => {
+      const [{ op, payload }] = args;
+      if (op === 'inspectState') {
+        probeCalls.push(Boolean(payload.skipCreditProbe));
+        return [{
+          result: {
+            ok: true,
+            result: {
+              signedIn: true,
+              accountId: 'flow.quota1',
+              projectId: 'proj-q',
+              credits: payload.skipCreditProbe
+                ? null
+                : { value: 0, unit: 'credits', source: 'flow.nzlxg', observedAt: new Date(currentNow).toISOString() },
+            },
+          },
+        }];
+      }
+      return [{ result: { ok: true, result: {} } }];
+    };
+
+    const deps = {
+      nowMs: () => currentNow,
+      reportTelemetry: async () => ({
+        ok: true,
+        control: {
+          dispatchEnabled: true,
+          revision: 'rev-q',
+          quota: { state: 'exhausted', cadence: 'daily', resetAt: resetAtSec, probeIntervalSeconds: 43200, recheckRequestedAt: recheckAtSec },
+        },
+      }),
+      claimJob: async () => ({ job: null }),
+    };
+
+    // First tick: probes credits, stores control.quota=exhausted
+    await runGatewayTick(deps);
+    // 1 hour later: inside 12h backoff -> skips credit probe
+    currentNow += 3600 * 1000;
+    await runGatewayTick(deps);
+    // Operator clicks Recheck -> immediately probes again
+    recheckAtSec = (currentNow + 500) / 1000;
+    currentNow += 1000;
+    await runGatewayTick(deps);
+    await runGatewayTick(deps);
+
+    assert.deepEqual(probeCalls, [false, true, true, false]);
+  });
+});
+
+test('inspectAudioWorkerState forwards subscription balance, resetAt, plan, and quotaCadence', async () => {
+  const sendCalls = [];
+  const state = await inspectAudioWorkerState(
+    [{ id: 7, status: 'complete', url: 'https://elevenlabs.io/app/speech-synthesis/text-to-speech' }],
+    {
+      skipCreditProbeByProvider: { elevenlabs_web: false },
+      sendMessage: async (_tabId, msg) => {
+        sendCalls.push(msg);
+        if (msg.type === 'eleven:account') {
+          return {
+            ok: true,
+            raw: {
+              signedIn: true,
+              accountId: 'elevenlabs_web.user1',
+              quotaCadence: 'monthly',
+              plan: 'creator',
+              resetAt: '2027-01-01T00:00:00.000Z',
+              balance: { value: 4200, unit: 'characters', source: 'elevenlabs.subscription', observedAt: '2026-12-05T10:00:00.000Z' },
+            },
+          };
+        }
+        return { ok: true, raw: { voices: [{ id: 'v1', title: 'Voice' }], modelsPayload: [{ model_id: 'eleven_v3', name: 'v3' }] } };
+      },
+    },
+  );
+  assert.equal(sendCalls.find((m) => m.type === 'eleven:account')?.skipCreditProbe, false);
+  assert.equal(state.accounts.length, 1);
+  assert.equal(state.accounts[0].quotaCadence, 'monthly');
+  assert.equal(state.accounts[0].plan, 'creator');
+  assert.equal(state.accounts[0].resetAt, '2027-01-01T00:00:00.000Z');
+  assert.equal(state.accounts[0].balance.value, 4200);
+});
+
+test('reportFailure forwards limit=true on quota/rate-limit errors', async () => {
+  const prevFetch = globalThis.fetch;
+  let sentBody = null;
+  globalThis.fetch = async (_url, init) => {
+    sentBody = JSON.parse(init.body);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ ok: true, requeued: true }),
+      text: async () => JSON.stringify({ ok: true, requeued: true }),
+    };
+  };
+  try {
+    await reportFailure(
+      { gatewayUrl: 'http://127.0.0.1:8787', gatewayToken: 'ekw_t' },
+      'job_1',
+      Object.assign(new Error('ElevenLabs 401: quota_exceeded'), { limit: true, ambiguous: false }),
+      false,
+    );
+    assert.deepEqual(sentBody, {
+      error: 'ElevenLabs 401: quota_exceeded',
+      ambiguous: false,
+      limit: true,
+    });
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 });

@@ -19,7 +19,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg?.type === 'fish:account') {
-    bridge.callMain('account', {})
+    bridge.callMain('account', { skipCreditProbe: Boolean(msg.skipCreditProbe) })
       .then((raw) => sendResponse({ ok: true, raw }))
       .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
     return true;

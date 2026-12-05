@@ -299,7 +299,7 @@ export async function flowCommand(command) {
         // Signed out
       }
       let credits = null;
-      if (signedIn && RPC.credits) {
+      if (signedIn && RPC.credits && !payload?.skipCreditProbe) {
         try {
           const res = await rpc(RPC.credits, [], currentProjectId());
           if (Number.isSafeInteger(res?.[0]) && res[0] >= 0) {

@@ -148,16 +148,48 @@
   }
 
   // The Firebase ID token's subject is the stable, opaque account id. The token
-  // itself never leaves the page and no balance is read.
-  async function account() {
+  // itself never leaves the page. Subscription metadata gives character balance & reset date.
+  async function account(payload = {}) {
     const value = await getToken();
+    let accountId = '';
     try {
       const part = String(value).split('.')[1] || '';
       const claims = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '=')));
       const id = claims.user_id || claims.sub;
-      if (typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,100}$/.test(id)) return { accountId: `elevenlabs_web.${id}`, signedIn: true };
+      if (typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,100}$/.test(id)) {
+        accountId = `elevenlabs_web.${id}`;
+      }
     } catch { /* An unreadable token is not an account identity. */ }
-    throw new Error('ElevenLabs exposed no stable account identity.');
+    if (!accountId) throw new Error('ElevenLabs exposed no stable account identity.');
+    const out = { accountId, signedIn: true, quotaCadence: 'monthly' };
+    if (!payload?.skipCreditProbe) {
+      try {
+        const r = await authedFetch('/user/subscription');
+        if (r.ok) {
+          const sub = await r.json();
+          const used = Number(sub?.character_count);
+          const limit = Number(sub?.character_limit);
+          if (Number.isFinite(used) && Number.isFinite(limit) && limit >= 0) {
+            out.balance = {
+              value: Math.max(0, limit - used),
+              unit: 'characters',
+              source: 'elevenlabs.subscription',
+              observedAt: new Date().toISOString(),
+            };
+          }
+          const resetUnix = Number(sub?.next_character_count_reset_unix);
+          if (Number.isFinite(resetUnix) && resetUnix > 0) {
+            out.resetAt = new Date(resetUnix * 1000).toISOString();
+          }
+          if (typeof sub?.tier === 'string' && sub.tier.trim()) {
+            out.plan = sub.tier.trim().slice(0, 120);
+          }
+        }
+      } catch {
+        // Subscription probe is best-effort; never break signed-in identity.
+      }
+    }
+    return out;
   }
 
   window.__STORY_STUDIO_BRIDGE__.createMainBridge({
