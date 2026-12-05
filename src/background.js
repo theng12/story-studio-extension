@@ -199,6 +199,18 @@ async function fetchVideoBytes(tabId, projectId, mediaId, settings) {
   return { buffer, mediaType: contentType.startsWith('video/') ? contentType : 'video/mp4' };
 }
 
+const MEDIA_TYPE_EXTENSIONS = Object.freeze({
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/png': 'png',
+});
+
+function referenceFileName(index, mediaType) {
+  const mime = String(mediaType || '').split(';')[0].trim().toLowerCase();
+  const ext = MEDIA_TYPE_EXTENSIONS[mime] || 'png';
+  return `ref-${index + 1}.${ext}`;
+}
+
 async function executeFlowImageJob({ tab, projectId, job, settings }) {
   const imageInputs = [];
   const refs = Array.isArray(job.referenceImages) ? job.referenceImages : [];
@@ -208,9 +220,15 @@ async function executeFlowImageJob({ tab, projectId, job, settings }) {
       projectId,
       base64: ref.dataBase64,
       mime: ref.mediaType,
-      fileName: `ref-${idx + 1}.png`,
+      fileName: referenceFileName(idx, ref.mediaType),
     }, settings);
+    if (!up?.mediaId) {
+      throw new Error(`Flow reference upload ${idx + 1}/${refs.length} did not return a media id.`);
+    }
     imageInputs.push(up.mediaId);
+  }
+  if (imageInputs.length !== refs.length) {
+    throw new Error(`Expected ${refs.length} uploaded Flow reference slot(s), got ${imageInputs.length}.`);
   }
   if (job.jobId) await reportProgress(settings, job.jobId, 'generating', 'Generating image in Flow').catch(() => {});
   const out = await runFlow(tab.id, 'generateImage', {
@@ -234,8 +252,11 @@ async function executeFlowVideoJob({ tab, projectId, job, settings }) {
       projectId,
       base64: ref.dataBase64,
       mime: ref.mediaType,
-      fileName: `ref-${idx + 1}.png`,
+      fileName: referenceFileName(idx, ref.mediaType),
     }, settings);
+    if (!up?.mediaId) {
+      throw new Error(`Flow video reference upload ${idx + 1}/${refs.length} did not return a media id.`);
+    }
     mediaIds.push(up.mediaId);
   }
   const mode = job.videoMode === 'text' || (!mediaIds.length && job.videoMode !== 'image') ? 'text' : 'image';

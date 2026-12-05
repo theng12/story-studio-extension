@@ -204,3 +204,63 @@ test('gateway:testConnection tests candidate credentials without mutating saved 
     assert.equal((await local.get('unifiedVerifiedConnection')).unifiedVerifiedConnection, undefined);
   });
 });
+
+test('runGatewayTick uploads image references with mime extensions and preserves slot order', async () => {
+  await withFakeChrome(async () => {
+    const projectTab = { id: 9, status: 'complete', url: 'https://flow.google.com/project/4016f7a3-efe5-49e5-b09a-106b6549bd95' };
+    chrome.tabs.query = async () => [projectTab];
+    const uploads = [];
+    let sentInputs = null;
+    chrome.scripting.executeScript = async ({ args }) => {
+      const { op, payload } = args[0];
+      if (op === 'inspectState') {
+        return [{ result: { ok: true, result: { signedIn: true, accountId: 'flow.acc1', projectId: '4016f7a3-efe5-49e5-b09a-106b6549bd95', credits: { value: 500, unit: 'credits', source: 'flow.nzlxg', observedAt: '2026-12-03T15:00:00Z' } } } }];
+      }
+      if (op === 'uploadImage') {
+        uploads.push({ fileName: payload.fileName, mime: payload.mime });
+        return [{ result: { ok: true, result: { mediaId: `media_${uploads.length}` } } }];
+      }
+      if (op === 'generateImage') {
+        sentInputs = payload.imageInputs;
+        return [{ result: { ok: true, result: { base64: 'AQID', mime: 'image/png' } } }];
+      }
+      throw new Error(`Unexpected op ${op}`);
+    };
+
+    const delivered = [];
+    let claims = 0;
+    await runGatewayTick({
+      reportTelemetry: async () => ({ ok: true, control: { dispatchEnabled: true, revision: 'rev-1' } }),
+      claimJob: async () => {
+        claims++;
+        if (claims === 1) {
+          return {
+            job: {
+              jobId: 'job_img_refs_1',
+              kind: 'image',
+              prompt: 'Hero wet and muddy',
+              modelKey: 'BELUGA',
+              aspectRatio: '16:9',
+              referenceImages: [
+                { mediaType: 'image/jpeg', dataBase64: 'AAAA' },
+                { mediaType: 'image/webp', dataBase64: 'BBBB' },
+              ],
+            },
+          };
+        }
+        return { job: null };
+      },
+      reportResult: async (_s, jobId) => {
+        delivered.push(jobId);
+        return { ok: true };
+      },
+    });
+
+    assert.deepEqual(uploads, [
+      { fileName: 'ref-1.jpg', mime: 'image/jpeg' },
+      { fileName: 'ref-2.webp', mime: 'image/webp' },
+    ]);
+    assert.deepEqual(sentInputs, ['media_1', 'media_2']);
+    assert.deepEqual(delivered, ['job_img_refs_1']);
+  });
+});
