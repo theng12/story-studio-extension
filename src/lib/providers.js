@@ -9,7 +9,7 @@ export const PROVIDERS = Object.freeze({
       url: 'https://flow.google.com/',
       match: /flow\.google\.com/i,
       direct: true,
-      maxRefs: 4,
+      maxRefs: 16,
       models: [
         { id: 'BELUGA', label: 'Nano Banana 2.1' },
         { id: 'HARBOR_SEAL', label: 'Nano Banana 2 Lite' },

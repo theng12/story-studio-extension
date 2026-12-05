@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+- Raise Google Flow image (`BELUGA` / `HARBOR_SEAL`) `maxReferenceImages` from 4 to 16 (live-verified against Flow `generateImage` RPC).
+- Preserve uploaded reference MIME file extensions (`.jpg` / `.webp` / `.png`) and assert every reference upload returns a valid `mediaId` before submitting `generateImage` or `submitVideo`.
+
 ## 1.2.1
 - Add Show / Copy token recovery, a standalone Test connection button, saved-vs-verified connection badge states, and plain-English Gateway pairing hints in Connection Settings.
 

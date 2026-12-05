@@ -94,7 +94,7 @@ export function resolveOmniVideoKey({ modelFamily, mode, durationSec }) {
 }
 
 // Report both Image and Video models with full Flow capabilities (aspect ratios, resolutions,
-// output counts, 3-15s range, up to 4 references) once signed into a /project/<uuid> workspace.
+// output counts, 3-15s range, up to 16 image / 4 video references) once signed into a /project/<uuid> workspace.
 export function buildUnifiedInventory({ signedIn, projectId, observedAt = new Date().toISOString() }) {
   if (!signedIn || !projectId) return null;
   const models = [
@@ -103,7 +103,7 @@ export function buildUnifiedInventory({ signedIn, projectId, observedAt = new Da
       label: m.label,
       modality: 'image',
       aspectRatios: [...IMAGE_ASPECTS],
-      maxReferenceImages: 4,
+      maxReferenceImages: 16,
     })),
     ...VIDEO_MODELS.map((m) => ({
       id: m.id,

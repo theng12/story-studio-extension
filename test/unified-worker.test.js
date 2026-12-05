@@ -75,7 +75,9 @@ test('buildUnifiedInventory reports live image and video models once signed into
     observedAt: '2026-12-03T15:00:00Z',
   });
   assert.equal(inv.source, 'live');
-  assert.ok(inv.models.some((m) => m.id === 'BELUGA' && m.modality === 'image' && m.aspectRatios.includes('9:16')));
+  const beluga = inv.models.find((m) => m.id === 'BELUGA' && m.modality === 'image');
+  assert.ok(beluga && beluga.aspectRatios.includes('9:16'));
+  assert.equal(beluga.maxReferenceImages, 16);
   const omniRef = inv.models.find((m) => m.id === 'macaron_cookie_r2v_3s' && m.modality === 'video');
   assert.ok(omniRef);
   assert.deepEqual(omniRef.durationsSec, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
