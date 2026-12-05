@@ -411,8 +411,8 @@ function renderState(res) {
 
   if (document.activeElement !== $('cfg-url')) $('cfg-url').value = settings.gatewayUrl || '';
   if (document.activeElement !== $('cfg-project')) $('cfg-project').value = settings.flowProjectId || '';
-  if (document.activeElement !== $('cfg-min-delay')) $('cfg-min-delay').value = settings.humanDelayMinSec ?? 2;
-  if (document.activeElement !== $('cfg-max-delay')) $('cfg-max-delay').value = settings.humanDelayMaxSec ?? 5;
+  if (document.activeElement !== $('cfg-min-delay')) $('cfg-min-delay').value = settings.humanDelayMinSec ?? 5;
+  if (document.activeElement !== $('cfg-max-delay')) $('cfg-max-delay').value = settings.humanDelayMaxSec ?? 15;
 
   const tray = $('recent-tray');
   const list = $('recent-list');

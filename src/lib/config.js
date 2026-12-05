@@ -20,8 +20,8 @@ export const DEFAULTS = Object.freeze({
   flowProjectId: '',
   activeMode: 'image',
   providers: { image: 'auto', video: 'auto', audio: 'auto' },
-  humanDelayMinSec: 2,
-  humanDelayMaxSec: 5,
+  humanDelayMinSec: 5,
+  humanDelayMaxSec: 15,
   rpcIds: { ...FLOW_RPC_DEFAULTS },
 });
 

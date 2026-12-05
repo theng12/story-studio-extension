@@ -13,6 +13,9 @@ const VERIFIED_KEY = 'unifiedVerifiedConnection';
 const QUOTA_CACHE_KEY = 'unifiedQuotaProbeCache';
 const COOLDOWN_STATE_KEY = 'unifiedCooldownState';
 const DEFAULT_PACING = { minSeconds: 5, maxSeconds: 15 };
+// Humanized pacing is always on: no configuration (Gateway, Relay or panel) can disable it.
+// A zero or too-tight range is raised to this floor so back-to-back jobs never look scripted.
+export const HUMAN_PACING_FLOOR = Object.freeze({ minSeconds: 3, maxSeconds: 8 });
 const FLOW_ERROR_7_MIN_SEC = 20;
 const FLOW_ERROR_7_MAX_SEC = 45;
 export const QUOTA_PROBE_INTERVAL_MS = 12 * 3600 * 1000;
@@ -38,6 +41,12 @@ export function isFlowError7(err) {
   return /ogiZ0b|error\s*7|\bcode\s*[:=]\s*7\b/i.test(String(err?.message || err || ''));
 }
 
+function applyHumanFloor(minSeconds, maxSeconds) {
+  const min = Math.max(HUMAN_PACING_FLOOR.minSeconds, minSeconds);
+  const max = Math.max(min, HUMAN_PACING_FLOOR.maxSeconds, maxSeconds);
+  return { minSeconds: min, maxSeconds: max };
+}
+
 export function resolvePacingRange({ controlPacing = null, settings = {} } = {}) {
   if (
     controlPacing &&
@@ -46,7 +55,7 @@ export function resolvePacingRange({ controlPacing = null, settings = {} } = {})
   ) {
     const minSeconds = Math.max(0, Number(controlPacing.minSeconds));
     const maxSeconds = Math.max(minSeconds, Number(controlPacing.maxSeconds));
-    return { minSeconds, maxSeconds };
+    return applyHumanFloor(minSeconds, maxSeconds);
   }
   const minRaw = settings?.humanDelayMinSec;
   const maxRaw = settings?.humanDelayMaxSec;
@@ -55,7 +64,7 @@ export function resolvePacingRange({ controlPacing = null, settings = {} } = {})
     minSeconds,
     Number.isFinite(Number(maxRaw)) ? Number(maxRaw) : DEFAULT_PACING.maxSeconds
   );
-  return { minSeconds, maxSeconds };
+  return applyHumanFloor(minSeconds, maxSeconds);
 }
 
 export function computePostJobCooldownMs({

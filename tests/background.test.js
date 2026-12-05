@@ -448,6 +448,18 @@ test('catalog helpers build schema-1 audio inventory and quote audio jobs', () =
   assert.equal(mismatched, null);
 });
 
+test('humanized pacing cannot be disabled: zero ranges clamp to the 3-8s floor and defaults are 5-15s', async () => {
+  const { resolvePacingRange, HUMAN_PACING_FLOOR } = await import('../src/background.js');
+  const { DEFAULTS } = await import('../src/lib/config.js');
+  assert.deepEqual(HUMAN_PACING_FLOOR, { minSeconds: 3, maxSeconds: 8 });
+  assert.deepEqual(resolvePacingRange({ controlPacing: { minSeconds: 0, maxSeconds: 0 }, settings: {} }), { minSeconds: 3, maxSeconds: 8 });
+  assert.deepEqual(resolvePacingRange({ controlPacing: null, settings: { humanDelayMinSec: 0, humanDelayMaxSec: 0 } }), { minSeconds: 3, maxSeconds: 8 });
+  assert.deepEqual(resolvePacingRange({ controlPacing: { minSeconds: 5, maxSeconds: 15 }, settings: {} }), { minSeconds: 5, maxSeconds: 15 });
+  assert.equal(DEFAULTS.humanDelayMinSec, 5);
+  assert.equal(DEFAULTS.humanDelayMaxSec, 15);
+  assert.equal(computePostJobCooldownMs({ controlPacing: { minSeconds: 0, maxSeconds: 0 }, settings: {}, random: () => 0 }), 3000);
+});
+
 test('pacing uses control.pacing, falls back to settings, and applies 20-45s backoff on ogiZ0b error 7', () => {
   assert.equal(isFlowError7(new Error('Flow rejected: ogiZ0b (error 7)')), true);
   assert.equal(isFlowError7(new Error('network timeout')), false);
@@ -466,7 +478,7 @@ test('pacing uses control.pacing, falls back to settings, and applies 20-45s bac
       settings: { humanDelayMinSec: 2, humanDelayMaxSec: 6 },
       random: () => 0.5,
     }),
-    4000
+    5500
   );
   assert.equal(
     computePostJobCooldownMs({

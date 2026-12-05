@@ -197,13 +197,14 @@
           <div class="field-grid">
             <label class="field">
               <span>Min delay (s)</span>
-              <input id="cfg-min-delay" type="number" min="0" max="3600">
+              <input id="cfg-min-delay" type="number" min="3" max="3600">
             </label>
             <label class="field">
               <span>Max delay (s)</span>
-              <input id="cfg-max-delay" type="number" min="0" max="3600">
+              <input id="cfg-max-delay" type="number" min="8" max="3600">
             </label>
           </div>
+          <p class="hint">Humanized random pauses between generations are always on (at least 3–8 s; Gateway pacing wins when set).</p>
         </div>
       </details>
     </section>

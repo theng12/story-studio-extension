@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.5
+- Humanized random pauses between generations are always on: a zero or too-tight pacing range from Gateway, Relay or the panel is raised to a 3–8 s floor, and the panel default is now 5–15 s (matching Gateway).
+
 ## 1.2.4
 - Replace the fixed post-job delay with randomized Gateway `control.pacing` (`minSeconds`–`maxSeconds`), falling back to panel `humanDelayMinSec`–`humanDelayMaxSec`.
 - Enforce post-job pacing cooldown across ticks with persistent `unifiedCooldownState`, `pacingCooldownUntil` telemetry, and `20–45s` randomized backoff on Google Flow `ogiZ0b` (`error 7`) rejects.
