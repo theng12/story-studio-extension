@@ -10,6 +10,8 @@ import {
 } from '../src/background.js';
 import { buildAudioInventory, quoteForJob } from '../src/lib/catalog.js';
 import { getSettings } from '../src/lib/config.js';
+import { reportTelemetry } from '../src/lib/gateway-client.js';
+import { AUDIO_AUTOSTART_KEY, AUDIO_WORKSPACE_URLS } from '../src/lib/audio-autostart.js';
 
 function createChromeMock({ sync = {}, local = {}, tabs = [], onSendMessage = null } = {}) {
   const syncStore = { ...sync };
@@ -583,4 +585,139 @@ test('runGatewayTick enforces post-job pacing & error 7 cooldown in telemetry an
   } finally {
     resetCooldownStateForTests();
   }
+});
+
+test('telemetry includes extensionVersion in facts and top-level payload on paused and active heartbeats', async () => {
+  const mock = createChromeMock({
+    sync: {
+      unifiedSettings: {
+        gatewayAuto: false,
+        gatewayUrl: 'http://127.0.0.1:8787',
+        gatewayWorkerId: 'story-studio-1',
+        gatewayKind: 'all',
+      },
+    },
+    local: { unifiedGatewayToken: 'ekw_test_token' },
+  });
+  globalThis.chrome = mock.chrome;
+
+  const pausedPayloads = [];
+  await runGatewayTick({
+    reportTelemetry: async (_s, telemetry) => {
+      pausedPayloads.push(structuredClone(telemetry));
+      return { ok: true, control: { dispatchEnabled: false } };
+    },
+  });
+  assert.equal(pausedPayloads.length, 1);
+  assert.equal(pausedPayloads[0].extensionVersion, '1.2.0');
+  assert.equal(pausedPayloads[0].facts.extensionVersion, '1.2.0');
+
+  mock.syncStore.unifiedSettings.gatewayAuto = true;
+  const activePayloads = [];
+  await runGatewayTick({
+    listArtifacts: async () => [],
+    inspectFlowWorkerState: async () => ({ tab: null, projectId: '', account: null, inventory: null, reason: '' }),
+    reportTelemetry: async (_s, telemetry) => {
+      activePayloads.push(structuredClone(telemetry));
+      return { ok: true, control: { dispatchEnabled: true } };
+    },
+    claimJob: async () => ({ job: null }),
+  });
+  assert.equal(activePayloads.length, 1);
+  assert.equal(activePayloads[0].extensionVersion, '1.2.0');
+  assert.equal(activePayloads[0].facts.extensionVersion, '1.2.0');
+
+  const prevFetch = globalThis.fetch;
+  let postedBody = null;
+  globalThis.fetch = async (_url, init) => {
+    postedBody = JSON.parse(init.body);
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  try {
+    await reportTelemetry(
+      { gatewayUrl: 'http://127.0.0.1:8787', gatewayToken: 'ekw_test_token', gatewayWorkerId: 'story-studio-1', gatewayKind: 'all' },
+      activePayloads[0],
+      null
+    );
+    assert.equal(postedBody.extensionVersion, '1.2.0');
+    assert.equal(postedBody.telemetry.extensionVersion, '1.2.0');
+    assert.equal(postedBody.telemetry.facts.extensionVersion, '1.2.0');
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('runGatewayTick propagates audio sign-in redirect attention even when Flow is ready and auto-enables selected audio provider', async () => {
+  const mock = createChromeMock({
+    sync: {
+      unifiedSettings: {
+        gatewayAuto: true,
+        gatewayUrl: 'http://127.0.0.1:8787',
+        gatewayWorkerId: 'story-studio-1',
+        gatewayKind: 'all',
+        autoOpenElevenLabs: true,
+      },
+    },
+    local: {
+      unifiedGatewayToken: 'ekw_test_token',
+      [AUDIO_AUTOSTART_KEY]: {
+        elevenlabs_web: { tabId: 88, lastAttemptMs: 0, disabledByUser: false },
+      },
+    },
+  });
+  const openTabs = {
+    88: { id: 88, url: 'https://accounts.google.com/signin', status: 'complete' },
+  };
+  const createdTabs = [];
+  mock.chrome.tabs.get = async (id) => {
+    if (!openTabs[id]) throw new Error('No tab');
+    return openTabs[id];
+  };
+  mock.chrome.tabs.create = async (opts) => {
+    const tab = { id: 99, ...opts, status: 'loading' };
+    createdTabs.push(opts);
+    return tab;
+  };
+  globalThis.chrome = mock.chrome;
+
+  const telemetrySeen = [];
+  await runGatewayTick({
+    nowMs: 5_000_000,
+    listArtifacts: async () => [],
+    inspectFlowWorkerState: async () => ({
+      tab: { id: 1, url: 'https://flow.google.com/project/11111111-1111-1111-1111-111111111111' },
+      projectId: '11111111-1111-1111-1111-111111111111',
+      account: {
+        schema: 1,
+        provider: 'flow',
+        accountId: 'flow.user',
+        source: 'unified.worker',
+        observedAt: new Date(5_000_000 - 50).toISOString(),
+        connection: 'connected',
+        signIn: 'signed_in',
+        readiness: 'ready',
+        balance: null,
+      },
+      inventory: null,
+      reason: '',
+    }),
+    reportTelemetry: async (_s, tel) => {
+      telemetrySeen.push(structuredClone(tel));
+      return { ok: true, control: { dispatchEnabled: true } };
+    },
+    claimJob: async () => ({ job: null }),
+  });
+
+  assert.equal(createdTabs.length, 0);
+  assert.equal(telemetrySeen[0].state.attention, true);
+
+  // Selecting fish in settings auto-enables autoOpenFish unless user explicitly turned it off.
+  const savedFish = await handleSettingsSave({ providers: { audio: 'fish' } }, { runGatewayTick: async () => {} });
+  assert.equal(savedFish.settings.autoOpenFish, true);
+  assert.equal(AUDIO_WORKSPACE_URLS.fish, 'https://fish.audio/text-to-speech/');
+
+  const disabledFish = await handleSettingsSave({ autoOpenFish: false }, { runGatewayTick: async () => {} });
+  assert.equal(disabledFish.settings.autoOpenFish, false);
+  const reselectedFish = await handleSettingsSave({ providers: { audio: 'fish' } }, { runGatewayTick: async () => {} });
+  assert.equal(reselectedFish.settings.autoOpenFish, false);
 });

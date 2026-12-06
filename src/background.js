@@ -6,6 +6,7 @@ import { flowCommand } from './lib/flow-exec.js';
 import { claimJob, reportFailure, reportProgress, reportResult, reportTelemetry, testGateway } from './lib/gateway-client.js';
 import { deleteArtifact, listArtifacts, saveArtifact } from './lib/artifacts.js';
 import { ensureFlowWorkspace } from './lib/flow-autostart.js';
+import { AUDIO_AUTOSTART_KEY, ensureAudioWorkspaces, setAudioAutostartPreference } from './lib/audio-autostart.js';
 
 const ALARM_NAME = 'unifiedGatewayTick';
 const STATUS_KEY = 'unifiedStatus';
@@ -129,6 +130,18 @@ async function storageLocalRemove(keys) {
 
 function extensionVersion() {
   return typeof chrome !== 'undefined' ? chrome.runtime?.getManifest?.()?.version || '1.0.0' : '1.0.0';
+}
+
+function telemetryEnvelope({ state, inventory = null, audioProviders = [] } = {}) {
+  const version = extensionVersion();
+  return {
+    schema: 1,
+    extensionVersion: version,
+    facts: { extensionVersion: version },
+    state,
+    ...(inventory ? { inventory } : {}),
+    ...(audioProviders.length ? { audioProviders } : {}),
+  };
 }
 
 export function versionLabel(extVersion, gatewayVersion) {
@@ -561,9 +574,7 @@ export async function runGatewayTick(deps = {}) {
     if (!settings.gatewayAuto) {
       const observedMs = Date.now() - 50;
       const observedAt = new Date(observedMs).toISOString();
-      const pausedTelemetry = {
-        schema: 1,
-        extensionVersion: extensionVersion(),
+      const pausedTelemetry = telemetryEnvelope({
         state: {
           schema: 1,
           source: 'unified.worker',
@@ -578,7 +589,7 @@ export async function runGatewayTick(deps = {}) {
           controlRevision: settings.controlRevision || null,
           pacing: { minSeconds: settings.humanDelayMinSec, maxSeconds: settings.humanDelayMaxSec },
         },
-      };
+      });
       const tel = await sendTelemetry(settings, pausedTelemetry, null);
       if (tel?.control?.revision && tel.control.revision !== settings.controlRevision) {
         settings.controlRevision = tel.control.revision;
@@ -665,6 +676,29 @@ export async function runGatewayTick(deps = {}) {
         autostart = { action: 'none' };
       }
     }
+
+    // Self-heal enabled or active audio provider tabs (ElevenLabs / Fish Audio) in pinned background tabs.
+    let audioAutostart = { action: 'none', results: {}, attentionReasons: [], autoEnabledKeys: [] };
+    const runAudioAutostart = deps.ensureAudioWorkspaces || ensureAudioWorkspaces;
+    try {
+      audioAutostart = await runAudioAutostart({
+        allTabs,
+        audioAccounts,
+        settings,
+        chromeApi: typeof chrome !== 'undefined' ? chrome : null,
+        nowMs,
+      });
+      if (audioAutostart?.autoEnabledKeys?.length) {
+        const autoPatch = {};
+        for (const key of audioAutostart.autoEnabledKeys) {
+          autoPatch[key] = true;
+          settings[key] = true;
+        }
+        await persistSettings(autoPatch).catch(() => {});
+      }
+    } catch {
+      audioAutostart = { action: 'none', results: {}, attentionReasons: [], autoEnabledKeys: [] };
+    }
     const flowTabFact = inspected.tab ? (inspected.projectId ? 'flow' : 'home') : null;
 
     const observedMs = Date.now() - 50;
@@ -682,6 +716,10 @@ export async function runGatewayTick(deps = {}) {
           signIn: 'signed_out',
           readiness: 'not_ready',
         };
+    const needsAttention =
+      !primaryAccount ||
+      autostart.action === 'needs_sign_in' ||
+      Boolean(audioAutostart?.attentionReasons?.length);
     const workerStateFields = buildWorkerState({
       baseAccount: {
         ...stateAccount,
@@ -690,7 +728,7 @@ export async function runGatewayTick(deps = {}) {
       },
       observedAt,
       paused: false,
-      attention: !primaryAccount,
+      attention: needsAttention,
       nextEligibleAt: primaryAccount ? (cooldownIso || observedAt) : null,
       pacingCooldownUntil: primaryAccount ? cooldownIso : null,
       controlRevision: settings.controlRevision || null,
@@ -698,13 +736,11 @@ export async function runGatewayTick(deps = {}) {
       settings,
     });
     const accountPayload = primaryAccount ? { ...workerStateFields } : null;
-    const telemetry = {
-      schema: 1,
-      extensionVersion: extensionVersion(),
+    const telemetry = telemetryEnvelope({
       state: workerStateFields,
-      ...(inspected.inventory ? { inventory: inspected.inventory } : {}),
-      ...(openAudioProviders.length ? { audioProviders: openAudioProviders } : {}),
-    };
+      inventory: inspected.inventory || null,
+      audioProviders: openAudioProviders,
+    });
     const tel = await sendTelemetry(settings, telemetry, accountPayload);
     if (tel?.control?.gatewayVersion) {
       await recordPairedVersions(String(tel.control.gatewayVersion));
@@ -768,13 +804,17 @@ export async function runGatewayTick(deps = {}) {
       return { ok: true };
     }
     if (!inspected.account && !hasOpenAudio) {
+      const audioAttention = audioAutostart?.attentionReasons?.[0] || '';
       const why = autostart.reason
+        || audioAttention
         || (autostart.action === 'opened' ? 'Opening Google Flow…'
           : autostart.action === 'navigated' ? 'Opening your Flow project…'
             : autostart.action === 'creating_project' ? 'Starting a new Flow project…'
-              : inspected.reason || 'Waiting for Flow workspace tab.');
-      await setStatus(why, autostart.action === 'needs_sign_in' ? 'err' : 'warn');
-      return { ok: true, autostart: autostart.action };
+              : audioAutostart?.action === 'opened' ? 'Opening audio workspace…'
+                : inspected.reason || 'Waiting for Flow workspace tab.');
+      const isSignIn = autostart.action === 'needs_sign_in' || audioAutostart?.action === 'needs_sign_in';
+      await setStatus(why, isSignIn ? 'err' : 'warn');
+      return { ok: true, autostart: autostart.action, audioAutostart: audioAutostart?.action || 'none' };
     }
     if (inCooldown) {
       const remainSec = Math.max(1, Math.ceil((cooldownStateMem.cooldownUntilMs - nowMs) / 1000));
@@ -808,12 +848,10 @@ export async function runGatewayTick(deps = {}) {
       });
       claimCandidates.push({
         account: { ...candFields },
-        telemetry: {
-          schema: 1,
-          extensionVersion: extensionVersion(),
+        telemetry: telemetryEnvelope({
           state: candFields,
-          ...(openAudioProviders.length ? { audioProviders: openAudioProviders } : {}),
-        },
+          audioProviders: openAudioProviders,
+        }),
         audioInventory,
       });
     }
@@ -851,15 +889,22 @@ export async function runGatewayTick(deps = {}) {
     }
 
     if (!job) {
+      const audioAttention = audioAutostart?.attentionReasons?.[0] || '';
       if (inspected.account) {
-        await setStatus(`Ready · ${inspected.projectId.slice(0, 8)}`, 'ok', {
+        const statusText = audioAttention
+          ? `Ready · ${inspected.projectId.slice(0, 8)} · ${audioAttention}`
+          : `Ready · ${inspected.projectId.slice(0, 8)}`;
+        await setStatus(statusText, audioAttention ? 'warn' : 'ok', {
           projectId: inspected.projectId,
           credits: inspected.account.balance?.value ?? null,
         });
       } else if (audioAccounts.length) {
-        await setStatus(`Ready · Audio (${audioAccounts.map((a) => a.provider).join(', ')})`, 'ok');
+        await setStatus(`Ready · Audio (${audioAccounts.map((a) => a.provider).join(', ')})`, audioAttention ? 'warn' : 'ok');
       } else {
-        await setStatus(`Audio tab open (${openAudioProviders.join(', ')}) · Waiting for sign-in`, 'warn');
+        await setStatus(
+          audioAttention || `Audio tab open (${openAudioProviders.join(', ')}) · Waiting for sign-in`,
+          audioAutostart?.action === 'needs_sign_in' ? 'err' : 'warn'
+        );
       }
       return { ok: true };
     }
@@ -1069,10 +1114,33 @@ export async function handleSettingsSave(patch = {}, deps = {}) {
     }
     await storageLocalRemove(VERIFIED_KEY);
   }
+  const storage = typeof chrome !== 'undefined' ? chrome.storage?.local : null;
+  const markPref = deps.setAudioAutostartPreference || setAudioAutostartPreference;
+  if (safePatch.autoOpenElevenLabs !== undefined) {
+    await markPref('elevenlabs_web', Boolean(safePatch.autoOpenElevenLabs), storage);
+  }
+  if (safePatch.autoOpenFish !== undefined) {
+    await markPref('fish', Boolean(safePatch.autoOpenFish), storage);
+  }
+  const selectedAudio = safePatch.providers?.audio;
+  if (selectedAudio === 'elevenlabs_web' && safePatch.autoOpenElevenLabs === undefined && !current.autoOpenElevenLabs) {
+    const storedAudio = await storage?.get?.([AUDIO_AUTOSTART_KEY]).catch(() => ({}));
+    if (!storedAudio?.[AUDIO_AUTOSTART_KEY]?.elevenlabs_web?.disabledByUser) {
+      safePatch.autoOpenElevenLabs = true;
+    }
+  }
+  if (selectedAudio === 'fish' && safePatch.autoOpenFish === undefined && !current.autoOpenFish) {
+    const storedAudio = await storage?.get?.([AUDIO_AUTOSTART_KEY]).catch(() => ({}));
+    if (!storedAudio?.[AUDIO_AUTOSTART_KEY]?.fish?.disabledByUser) {
+      safePatch.autoOpenFish = true;
+    }
+  }
+
   const saved = await persistSettings(safePatch);
+  const enabledAudioAutostart = safePatch.autoOpenElevenLabs === true || safePatch.autoOpenFish === true;
   if (clearingToken) {
     await setStatus('Gateway not paired.', 'info');
-  } else if (safePatch.gatewayAuto !== undefined && saved.gatewayUrl && saved.gatewayToken) {
+  } else if ((safePatch.gatewayAuto !== undefined || enabledAudioAutostart) && saved.gatewayUrl && saved.gatewayToken) {
     void triggerTick();
   }
   return { ok: true, settings: sanitizeSettings(saved) };

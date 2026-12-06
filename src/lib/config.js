@@ -23,6 +23,8 @@ export const DEFAULTS = Object.freeze({
   humanDelayMinSec: 5,
   humanDelayMaxSec: 15,
   autoOpenFlow: true,
+  autoOpenElevenLabs: false,
+  autoOpenFish: false,
   rpcIds: { ...FLOW_RPC_DEFAULTS },
 });
 
@@ -69,6 +71,8 @@ export function normalizeSettings(raw = {}, token = '') {
     humanDelayMinSec: minDelay,
     humanDelayMaxSec: maxDelay,
     autoOpenFlow: raw.autoOpenFlow !== false,
+    autoOpenElevenLabs: raw.autoOpenElevenLabs === true,
+    autoOpenFish: raw.autoOpenFish === true,
     rpcIds: normalizeRpcIds(raw.rpcIds),
   };
 }

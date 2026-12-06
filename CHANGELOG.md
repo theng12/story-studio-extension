@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.7
+- Automatically opens and self-heals pinned background tabs for enabled or selected audio providers (ElevenLabs and Fish Audio) using the same 45 s backoff and sign-in attention flagging as Google Flow (`autoOpenElevenLabs`, `autoOpenFish`).
+- Reports `extensionVersion` in every telemetry heartbeat and job claim so Gateway's fleet audit can detect outdated workers.
+
 ## 1.2.6
 - Opens Google Flow by itself: on browser start, extension install/update/reload and every 30 s check, a paired worker with no Flow project tab opens one in a pinned background tab (the last project it used, or Flow home where it presses New project), so no manual clicks are needed. If the tab is closed or crashes it is reopened; if Google sign-in is needed the worker is flagged instead of opening more tabs.
 - Shows the extension version (and the paired Gateway version) in the side panel header and the toolbar button tooltip.

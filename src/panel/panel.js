@@ -417,6 +417,8 @@ function renderState(res) {
   if (document.activeElement !== $('cfg-project')) $('cfg-project').value = settings.flowProjectId || '';
   if (document.activeElement !== $('cfg-min-delay')) $('cfg-min-delay').value = settings.humanDelayMinSec ?? 5;
   if (document.activeElement !== $('cfg-max-delay')) $('cfg-max-delay').value = settings.humanDelayMaxSec ?? 15;
+  if ($('cfg-auto-elevenlabs')) $('cfg-auto-elevenlabs').checked = Boolean(settings.autoOpenElevenLabs);
+  if ($('cfg-auto-fish')) $('cfg-auto-fish').checked = Boolean(settings.autoOpenFish);
 
   const tray = $('recent-tray');
   const list = $('recent-list');
@@ -471,6 +473,16 @@ $('gateway-auto').addEventListener('change', async (e) => {
   await send({ type: 'settings:save', patch: { gatewayAuto: e.target.checked } });
   await refresh();
 });
+
+for (const [id, key] of [
+  ['cfg-auto-elevenlabs', 'autoOpenElevenLabs'],
+  ['cfg-auto-fish', 'autoOpenFish'],
+]) {
+  $(id)?.addEventListener('change', async (e) => {
+    await send({ type: 'settings:save', patch: { [key]: e.target.checked } });
+    await refresh();
+  });
+}
 
 $('visual-model').addEventListener('change', () => renderWorkspace());
 $('vid-len-slider').addEventListener('input', (e) => {
@@ -654,6 +666,8 @@ $('cfg-save').addEventListener('click', async () => {
       flowProjectId: $('cfg-project').value.trim(),
       humanDelayMinSec: Number($('cfg-min-delay').value || 0),
       humanDelayMaxSec: Number($('cfg-max-delay').value || 0),
+      ...($('cfg-auto-elevenlabs') ? { autoOpenElevenLabs: $('cfg-auto-elevenlabs').checked } : {}),
+      ...($('cfg-auto-fish') ? { autoOpenFish: $('cfg-auto-fish').checked } : {}),
     };
     const tok = state.tokenFromStorage ? '' : $('cfg-token').value.trim();
     if (tok) patch.gatewayToken = tok;

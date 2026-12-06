@@ -63,10 +63,12 @@ export async function testGateway(settings) {
 }
 
 export async function reportTelemetry(settings, telemetry, account = null) {
+  const extVersion = telemetry?.extensionVersion || telemetry?.facts?.extensionVersion;
   return request(settings, '/api/workers/telemetry', {
     json: {
       workerId: settings.gatewayWorkerId,
       kind: settings.gatewayKind || 'all',
+      ...(extVersion ? { extensionVersion: extVersion } : {}),
       telemetry,
       ...(account ? { account } : {}),
     },
@@ -74,9 +76,11 @@ export async function reportTelemetry(settings, telemetry, account = null) {
 }
 
 export async function claimJob(settings, telemetry, account = null, quote = null, audioInventory = undefined) {
+  const extVersion = telemetry?.extensionVersion || telemetry?.facts?.extensionVersion;
   const payload = {
     workerId: settings.gatewayWorkerId,
     kind: settings.gatewayKind || 'all',
+    ...(extVersion ? { extensionVersion: extVersion } : {}),
     ...(telemetry ? { telemetry } : {}),
     ...(account ? { account } : {}),
     ...(quote ? { quote } : {}),

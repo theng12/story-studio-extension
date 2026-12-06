@@ -643,6 +643,14 @@ textarea:focus, input:focus, select:focus {
 .advanced { border-top: 1px solid var(--border); padding-top: 10px; }
 .advanced summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 .advanced-body { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.setting-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+}
 
 .recent-tray {
   border: 1px solid var(--border);
