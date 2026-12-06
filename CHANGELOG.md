@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.9
+- Reports synchronous Google Flow `error 7` (`ogiZ0b`) rejections as non-ambiguous (`ambiguous: false`) so Gateway can fail over and retry on another healthy worker while the rejected worker enters its 20–45 s backoff.
+
 ## 1.2.8
 - Rotates idle Google Flow tabs cleanly to a fresh project every `150` completed jobs (`flowProjectRotateEveryJobs`, configurable in Advanced settings) so long-running browser tabs stay light.
 - Forwards `machineId` and `machineName` (from managed seed/config) in worker telemetry and claims so Gateway can group workers by Mac.

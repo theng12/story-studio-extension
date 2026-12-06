@@ -963,3 +963,93 @@ test('runGatewayTick increments jobsCompletedInProject on successful Flow job an
     resetCooldownStateForTests();
   }
 });
+
+test('runGatewayTick reports Flow error 7 rejection with ambiguous: false and triggers flow_error_7 cooldown', async () => {
+  resetCooldownStateForTests();
+  try {
+    let now = 1_700_000_000_000;
+    const pid = '11111111-1111-4111-8111-111111111111';
+    const mock = createChromeMock({
+      sync: {
+        unifiedSettings: {
+          gatewayAuto: true,
+          gatewayUrl: 'http://127.0.0.1:8787',
+          gatewayWorkerId: 'story-studio-err7',
+          gatewayKind: 'all',
+        },
+      },
+      local: {
+        unifiedGatewayToken: 'ekw_test_token',
+      },
+    });
+    mock.chrome.tabs = {
+      query: async () => [{ id: 88, url: `https://flow.google.com/project/${pid}`, status: 'complete' }],
+      create: async () => ({ id: 88 }),
+      update: async () => ({}),
+    };
+    mock.chrome.scripting = {
+      executeScript: async ({ args }) => {
+        const op = args?.[0]?.op;
+        if (op === 'inspectState') {
+          return [{
+            result: {
+              ok: true,
+              result: {
+                signedIn: true,
+                accountId: 'flow.err7',
+                projectId: pid,
+                credits: { value: 10, unit: 'credits', source: 'flow.nzlxg', observedAt: new Date(now).toISOString() },
+              },
+            },
+          }];
+        }
+        if (op === 'generateImage') {
+          return [{ result: { ok: false, error: 'Flow rejected ogiZ0b (error 7).' } }];
+        }
+        throw new Error(`Unexpected op ${op}`);
+      },
+    };
+    globalThis.chrome = mock.chrome;
+
+    const failures = [];
+    const telemetrySeen = [];
+    let claims = 0;
+    const deps = {
+      nowMs: () => now,
+      listArtifacts: async () => [],
+      saveArtifact: async () => {},
+      deleteArtifact: async () => {},
+      reportTelemetry: async (_s, tel) => {
+        telemetrySeen.push(tel);
+        return { ok: true, control: { dispatchEnabled: true, pacing: { minSeconds: 5, maxSeconds: 15 } } };
+      },
+      claimJob: async () => {
+        claims += 1;
+        return { job: { jobId: `job_err7_${claims}`, kind: 'image', prompt: 'fail me', modelKey: 'BELUGA', aspectRatio: '16:9' } };
+      },
+      reportFailure: async (_s, jobId, err, ambiguous) => {
+        failures.push({ jobId, message: err?.message, ambiguous });
+        return { ok: true };
+      },
+    };
+
+    const first = await runGatewayTick(deps);
+    assert.equal(first.ok, false);
+    assert.equal(claims, 1);
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].ambiguous, false);
+    assert.match(failures[0].message, /error 7/);
+
+    // Next tick 10s later should still be in 20-45s flow_error_7 cooldown.
+    now += 10_000;
+    const second = await runGatewayTick(deps);
+    assert.equal(second.ok, true);
+    assert.equal(second.coolingDown, true);
+    assert.equal(claims, 1);
+    const secondState = telemetrySeen[telemetrySeen.length - 1].state;
+    const remainSec = (Date.parse(secondState.pacingCooldownUntil) - now) / 1000;
+    assert.ok(remainSec >= 10 && remainSec <= 35, `expected flow_error_7 cooldown window, got ${remainSec}s`);
+  } finally {
+    resetCooldownStateForTests();
+  }
+});

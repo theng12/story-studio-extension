@@ -959,7 +959,7 @@ export async function runGatewayTick(deps = {}) {
       return { ok: true, jobId: job.jobId, kind: job.kind };
     } catch (err) {
       jobError = err;
-      const ambiguous = err?.ambiguous === false ? false : true;
+      const ambiguous = err?.ambiguous === false || isFlowError7(err) ? false : true;
       await sendFailure(settings, job.jobId, err, ambiguous).catch(() => {});
       await setStatus(`${job.kind} failed: ${err.message}`, 'err');
       return { ok: false, error: err.message || String(err), jobId: job.jobId };
