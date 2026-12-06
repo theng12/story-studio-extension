@@ -5,7 +5,7 @@ import { selectPreferredFlowTab, projectIdFromUrl } from './lib/flow-tabs.js';
 import { flowCommand } from './lib/flow-exec.js';
 import { claimJob, reportFailure, reportProgress, reportResult, reportTelemetry, testGateway } from './lib/gateway-client.js';
 import { deleteArtifact, listArtifacts, saveArtifact } from './lib/artifacts.js';
-import { ensureFlowWorkspace } from './lib/flow-autostart.js';
+import { ensureFlowWorkspace, recordFlowJobCompleted } from './lib/flow-autostart.js';
 import { AUDIO_AUTOSTART_KEY, ensureAudioWorkspaces, setAudioAutostartPreference } from './lib/audio-autostart.js';
 
 const ALARM_NAME = 'unifiedGatewayTick';
@@ -132,12 +132,20 @@ function extensionVersion() {
   return typeof chrome !== 'undefined' ? chrome.runtime?.getManifest?.()?.version || '1.0.0' : '1.0.0';
 }
 
-function telemetryEnvelope({ state, inventory = null, audioProviders = [] } = {}) {
+function telemetryEnvelope({ state, inventory = null, audioProviders = [], settings = null } = {}) {
   const version = extensionVersion();
+  const machineId = String(settings?.machineId || '').trim();
+  const machineName = String(settings?.machineName || '').trim();
   return {
     schema: 1,
     extensionVersion: version,
-    facts: { extensionVersion: version },
+    ...(machineId ? { machineId } : {}),
+    ...(machineName ? { machineName } : {}),
+    facts: {
+      extensionVersion: version,
+      ...(machineId ? { machineId } : {}),
+      ...(machineName ? { machineName } : {}),
+    },
     state,
     ...(inventory ? { inventory } : {}),
     ...(audioProviders.length ? { audioProviders } : {}),
@@ -589,6 +597,7 @@ export async function runGatewayTick(deps = {}) {
           controlRevision: settings.controlRevision || null,
           pacing: { minSeconds: settings.humanDelayMinSec, maxSeconds: settings.humanDelayMaxSec },
         },
+        settings,
       });
       const tel = await sendTelemetry(settings, pausedTelemetry, null);
       if (tel?.control?.revision && tel.control.revision !== settings.controlRevision) {
@@ -658,7 +667,6 @@ export async function runGatewayTick(deps = {}) {
       }
     }
     const hasOpenAudio = openAudioProviders.length > 0 || audioAccounts.length > 0;
-    const primaryAccount = inspected.account || audioAccounts[0] || null;
 
     // Self-heal the Flow workspace: open/reopen a project tab (or press New project) so the
     // worker becomes live with no manual clicks after a browser start or extension update.
@@ -671,6 +679,7 @@ export async function runGatewayTick(deps = {}) {
           settings,
           chromeApi: typeof chrome !== 'undefined' ? chrome : null,
           nowMs,
+          isIdle: !executing,
         });
       } catch {
         autostart = { action: 'none' };
@@ -699,13 +708,16 @@ export async function runGatewayTick(deps = {}) {
     } catch {
       audioAutostart = { action: 'none', results: {}, attentionReasons: [], autoEnabledKeys: [] };
     }
-    const flowTabFact = inspected.tab ? (inspected.projectId ? 'flow' : 'home') : null;
+    const flowRotating = autostart.action === 'rotating';
+    const flowAvailable = Boolean(inspected.account) && !flowRotating;
+    const flowTabFact = inspected.tab ? (flowRotating || !inspected.projectId ? 'home' : 'flow') : null;
 
     const observedMs = Date.now() - 50;
     const observedAt = new Date(observedMs).toISOString();
     const fallbackProvider = hasOpenAudio ? openAudioProviders[0] : 'flow';
-    const stateAccount = primaryAccount
-      ? { ...primaryAccount, observedAt }
+    const effectivePrimaryAccount = flowAvailable ? inspected.account : (audioAccounts[0] || null);
+    const stateAccount = effectivePrimaryAccount
+      ? { ...effectivePrimaryAccount, observedAt }
       : {
           schema: 1,
           provider: fallbackProvider,
@@ -713,33 +725,34 @@ export async function runGatewayTick(deps = {}) {
           source: 'unified.worker',
           observedAt,
           connection: inspected.tab || hasOpenAudio ? 'connected' : 'disconnected',
-          signIn: 'signed_out',
+          signIn: flowRotating || inspected.signedIn ? 'signed_in' : 'signed_out',
           readiness: 'not_ready',
         };
     const needsAttention =
-      !primaryAccount ||
+      (!effectivePrimaryAccount && !flowRotating) ||
       autostart.action === 'needs_sign_in' ||
       Boolean(audioAutostart?.attentionReasons?.length);
     const workerStateFields = buildWorkerState({
       baseAccount: {
         ...stateAccount,
         ...(flowTabFact ? { tab: flowTabFact } : {}),
-        ...(inspected.projectId ? { projectId: inspected.projectId } : {}),
+        ...(flowAvailable && inspected.projectId ? { projectId: inspected.projectId } : {}),
       },
       observedAt,
       paused: false,
       attention: needsAttention,
-      nextEligibleAt: primaryAccount ? (cooldownIso || observedAt) : null,
-      pacingCooldownUntil: primaryAccount ? cooldownIso : null,
+      nextEligibleAt: effectivePrimaryAccount ? (cooldownIso || observedAt) : null,
+      pacingCooldownUntil: effectivePrimaryAccount ? cooldownIso : null,
       controlRevision: settings.controlRevision || null,
       pacing: activePacing,
       settings,
     });
-    const accountPayload = primaryAccount ? { ...workerStateFields } : null;
+    const accountPayload = effectivePrimaryAccount ? { ...workerStateFields } : null;
     const telemetry = telemetryEnvelope({
       state: workerStateFields,
-      inventory: inspected.inventory || null,
+      inventory: flowAvailable ? (inspected.inventory || null) : null,
       audioProviders: openAudioProviders,
+      settings,
     });
     const tel = await sendTelemetry(settings, telemetry, accountPayload);
     if (tel?.control?.gatewayVersion) {
@@ -753,8 +766,8 @@ export async function runGatewayTick(deps = {}) {
       };
       persistCooldown = true;
     }
-    if (tel?.control?.quota && primaryAccount?.provider) {
-      quotaCacheMem.controls[primaryAccount.provider] = tel.control.quota;
+    if (tel?.control?.quota && effectivePrimaryAccount?.provider) {
+      quotaCacheMem.controls[effectivePrimaryAccount.provider] = tel.control.quota;
       await storageLocalSet({ [QUOTA_CACHE_KEY]: { controls: quotaCacheMem.controls, probes: quotaCacheMem.probes } });
     }
     if (persistCooldown) {
@@ -794,7 +807,7 @@ export async function runGatewayTick(deps = {}) {
         accountPayload.observedAt = bumpObservedAt;
         if (accountPayload.nextEligibleAt && !cooldownIso) accountPayload.nextEligibleAt = bumpObservedAt;
       }
-      if (dispatchPaused || (!inspected.account && !hasOpenAudio)) {
+      if (dispatchPaused || (!flowAvailable && !hasOpenAudio)) {
         await sendTelemetry(settings, telemetry, accountPayload).catch(() => {});
       }
     }
@@ -803,15 +816,16 @@ export async function runGatewayTick(deps = {}) {
       await setStatus('Connected · Dispatch paused in Gateway.', 'info');
       return { ok: true };
     }
-    if (!inspected.account && !hasOpenAudio) {
+    if (!flowAvailable && !hasOpenAudio) {
       const audioAttention = audioAutostart?.attentionReasons?.[0] || '';
       const why = autostart.reason
         || audioAttention
-        || (autostart.action === 'opened' ? 'Opening Google Flow…'
-          : autostart.action === 'navigated' ? 'Opening your Flow project…'
-            : autostart.action === 'creating_project' ? 'Starting a new Flow project…'
-              : audioAutostart?.action === 'opened' ? 'Opening audio workspace…'
-                : inspected.reason || 'Waiting for Flow workspace tab.');
+        || (autostart.action === 'rotating' ? 'Rotating Google Flow project…'
+          : autostart.action === 'opened' ? 'Opening Google Flow…'
+            : autostart.action === 'navigated' ? 'Opening your Flow project…'
+              : autostart.action === 'creating_project' ? 'Starting a new Flow project…'
+                : audioAutostart?.action === 'opened' ? 'Opening audio workspace…'
+                  : inspected.reason || 'Waiting for Flow workspace tab.');
       const isSignIn = autostart.action === 'needs_sign_in' || audioAutostart?.action === 'needs_sign_in';
       await setStatus(why, isSignIn ? 'err' : 'warn');
       return { ok: true, autostart: autostart.action, audioAutostart: audioAutostart?.action || 'none' };
@@ -829,9 +843,12 @@ export async function runGatewayTick(deps = {}) {
 
     const audioInventory = audioState?.audioInventory || (hasOpenAudio ? { schema: 1, providers: {} } : undefined);
     const updatedPacing = resolvePacingRange({ controlPacing: cooldownStateMem.controlPacing, settings });
-    const claimCandidates = [{ account: accountPayload, telemetry, audioInventory }];
+    const claimCandidates =
+      !flowRotating || accountPayload
+        ? [{ account: accountPayload, telemetry, audioInventory }]
+        : [];
     for (const audioAcc of audioAccounts) {
-      if (primaryAccount && audioAcc.provider === primaryAccount.provider && audioAcc.accountId === primaryAccount.accountId) {
+      if (effectivePrimaryAccount && audioAcc.provider === effectivePrimaryAccount.provider && audioAcc.accountId === effectivePrimaryAccount.accountId) {
         continue;
       }
       const candObservedAt = new Date(Math.max(Date.now(), observedMs + 10)).toISOString();
@@ -851,6 +868,7 @@ export async function runGatewayTick(deps = {}) {
         telemetry: telemetryEnvelope({
           state: candFields,
           audioProviders: openAudioProviders,
+          settings,
         }),
         audioInventory,
       });
@@ -929,6 +947,13 @@ export async function runGatewayTick(deps = {}) {
       await storeArtifact({ jobId: job.jobId, buffer: output.buffer, mediaType: output.mediaType });
       await sendResult(settings, job.jobId, output.buffer, output.mediaType);
       await removeArtifact(job.jobId);
+      if (job.kind === 'image' || job.kind === 'video') {
+        const incrementFlowCount = deps.recordFlowJobCompleted || recordFlowJobCompleted;
+        await incrementFlowCount(
+          inspected.projectId,
+          typeof chrome !== 'undefined' ? chrome.storage?.local : null
+        ).catch(() => {});
+      }
       await addRecent({ kind: job.kind, prompt: job.prompt || job.text || job.jobId, ok: true });
       await setStatus(`Completed ${job.kind} ${String(job.jobId).slice(0, 10)}`, 'ok');
       return { ok: true, jobId: job.jobId, kind: job.kind };
@@ -1197,8 +1222,9 @@ export function registerExtensionListeners() {
   });
   chrome.tabs?.onUpdated?.addListener?.((_tabId, changeInfo, tab) => {
     const url = String(tab?.url || '');
+    const flowProjectChanged = Boolean(changeInfo.url && url.startsWith(`${FLOW_WORKSPACE_URL}/project/`));
     if (
-      changeInfo.status === 'complete' &&
+      (changeInfo.status === 'complete' || flowProjectChanged) &&
       (url.startsWith(FLOW_WORKSPACE_URL) || url.startsWith('https://fish.audio') || url.startsWith('https://elevenlabs.io'))
     ) {
       void runGatewayTick();

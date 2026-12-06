@@ -5,7 +5,7 @@
 // home page), and on the home page it presses "New project" so a fresh project starts. It never
 // opens a second tab while its own tab still exists, and it backs off between attempts, so a
 // signed-out profile is flagged (attention) instead of piling up tabs.
-import { FLOW_WORKSPACE_URL } from './config.js';
+import { FLOW_WORKSPACE_URL, normalizeRotateEveryJobs } from './config.js';
 import { projectIdFromUrl } from './flow-tabs.js';
 
 export const AUTOSTART_KEY = 'unifiedFlowAutostart';
@@ -28,9 +28,82 @@ export function clickNewProjectInPage() {
 async function readState(storage) {
   try {
     const got = await storage.get([AUTOSTART_KEY]);
-    return { tabId: null, lastAttemptMs: 0, lastProjectId: '', ...(got?.[AUTOSTART_KEY] || {}) };
+    const raw = got?.[AUTOSTART_KEY] || {};
+    return {
+      tabId: null,
+      lastAttemptMs: 0,
+      lastProjectId: '',
+      jobsCompletedInProject: 0,
+      projectJobCounts: {},
+      rotatingFromProjectId: '',
+      rotationStage: '',
+      ...raw,
+      projectJobCounts:
+        raw.projectJobCounts && typeof raw.projectJobCounts === 'object'
+          ? { ...raw.projectJobCounts }
+          : {},
+    };
   } catch {
-    return { tabId: null, lastAttemptMs: 0, lastProjectId: '' };
+    return {
+      tabId: null,
+      lastAttemptMs: 0,
+      lastProjectId: '',
+      jobsCompletedInProject: 0,
+      projectJobCounts: {},
+      rotatingFromProjectId: '',
+      rotationStage: '',
+    };
+  }
+}
+
+export function getProjectJobCount(state, projectId) {
+  if (!projectId) return 0;
+  const counts = state?.projectJobCounts;
+  if (counts && Object.prototype.hasOwnProperty.call(counts, projectId)) {
+    return Math.max(0, Number(counts[projectId]) || 0);
+  }
+  if (state?.lastProjectId === projectId && Number.isFinite(Number(state?.jobsCompletedInProject))) {
+    return Math.max(0, Number(state.jobsCompletedInProject));
+  }
+  return 0;
+}
+
+/**
+ * Increments completed job count for `projectId` inside `unifiedFlowAutostart` storage.
+ */
+export async function recordFlowJobCompleted(projectId, storage) {
+  const pid = projectIdFromUrl(projectId) || String(projectId || '').trim();
+  if (!pid || !storage?.get || !storage?.set) return 0;
+  const state = await readState(storage);
+  const nextCount = getProjectJobCount(state, pid) + 1;
+  const nextCounts = { ...state.projectJobCounts, [pid]: nextCount };
+  const keys = Object.keys(nextCounts);
+  if (keys.length > 20) {
+    for (const key of keys.slice(0, keys.length - 20)) {
+      if (key !== pid && key !== state.lastProjectId) delete nextCounts[key];
+    }
+  }
+  await storage.set({
+    [AUTOSTART_KEY]: {
+      ...state,
+      lastProjectId: state.lastProjectId || pid,
+      jobsCompletedInProject: nextCount,
+      projectJobCounts: nextCounts,
+    },
+  }).catch?.(() => {});
+  return nextCount;
+}
+
+async function runClickNewProject(chromeApi, tabId) {
+  try {
+    const [{ result } = {}] = await chromeApi.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: clickNewProjectInPage,
+    });
+    return Boolean(result?.clicked);
+  } catch {
+    return false;
   }
 }
 
@@ -44,64 +117,144 @@ async function tabStillOpen(tabs, tabId) {
 }
 
 /**
- * @returns {Promise<{action: string, reason?: string}>}
- *   action: none | remembered | opened | navigated | creating_project | needs_sign_in | waiting
+ * @returns {Promise<{action: string, reason?: string, projectId?: string}>}
+ *   action: none | remembered | opened | navigated | creating_project | rotating | rotated | needs_sign_in | waiting
  */
-export async function ensureFlowWorkspace({ inspected, settings = {}, chromeApi, nowMs = Date.now() }) {
+export async function ensureFlowWorkspace({ inspected, settings = {}, chromeApi, nowMs = Date.now(), isIdle = true }) {
   const storage = chromeApi?.storage?.local;
   const tabs = chromeApi?.tabs;
   if (!storage || !tabs) return { action: 'none' };
   if (settings.autoOpenFlow === false) return { action: 'none' };
   const state = await readState(storage);
   const save = (patch) => storage.set({ [AUTOSTART_KEY]: { ...state, ...patch } }).catch?.(() => {});
+  const rotateEvery = normalizeRotateEveryJobs(settings.flowProjectRotateEveryJobs);
 
-  // Healthy: remember the project so a restart reopens the same one.
+  // Healthy: remember the project, complete any in-flight rotation, or trigger idle rotation.
   if (inspected?.account && inspected?.projectId) {
-    if (state.lastProjectId !== inspected.projectId || state.tabId !== (inspected.tab?.id ?? null)) {
-      await save({ lastProjectId: inspected.projectId, tabId: inspected.tab?.id ?? null });
+    const pid = inspected.projectId;
+    const tabId = inspected.tab?.id ?? state.tabId ?? null;
+
+    if (state.rotatingFromProjectId && pid !== state.rotatingFromProjectId) {
+      const nextCounts = { ...state.projectJobCounts, [state.rotatingFromProjectId]: 0, [pid]: 0 };
+      await save({
+        lastProjectId: pid,
+        tabId,
+        jobsCompletedInProject: 0,
+        projectJobCounts: nextCounts,
+        rotatingFromProjectId: '',
+        rotationStage: '',
+        lastAttemptMs: 0,
+      });
+      return { action: 'rotated', projectId: pid };
+    }
+
+    if (state.rotatingFromProjectId === pid) {
+      if (!isIdle) return { action: 'waiting' };
+      const lastAttempt = Number(state.lastAttemptMs || 0);
+      if (lastAttempt > 0 && nowMs - lastAttempt < AUTOSTART_RETRY_MS) return { action: 'waiting' };
+      if (tabId != null && tabs.update) {
+        await tabs.update(tabId, { url: flowProjectUrl('') });
+        await save({ lastAttemptMs: nowMs, tabId, rotationStage: 'home_pending' });
+        return { action: 'rotating' };
+      }
+      return { action: 'waiting' };
+    }
+
+    const count = getProjectJobCount(state, pid);
+    if (isIdle && rotateEvery > 0 && count >= rotateEvery && tabId != null && tabs.update) {
+      await tabs.update(tabId, { url: flowProjectUrl('') });
+      await save({
+        lastProjectId: pid,
+        tabId,
+        jobsCompletedInProject: count,
+        projectJobCounts: { ...state.projectJobCounts, [pid]: count },
+        rotatingFromProjectId: pid,
+        rotationStage: 'home_pending',
+        lastAttemptMs: nowMs,
+      });
+      return { action: 'rotating' };
+    }
+
+    if (
+      state.lastProjectId !== pid ||
+      state.tabId !== (inspected.tab?.id ?? null) ||
+      state.jobsCompletedInProject !== count ||
+      state.lastAttemptMs !== 0
+    ) {
+      await save({
+        lastProjectId: pid,
+        tabId: inspected.tab?.id ?? null,
+        jobsCompletedInProject: count,
+        projectJobCounts: { ...state.projectJobCounts, [pid]: count },
+        lastAttemptMs: 0,
+      });
     }
     return { action: 'remembered' };
   }
+
+  const tab = inspected?.tab || null;
   const lastAttempt = Number(state.lastAttemptMs || 0);
-  if (lastAttempt > 0 && nowMs - lastAttempt < AUTOSTART_RETRY_MS) return { action: 'waiting' };
+  const homeLoadedForRotation =
+    state.rotationStage === 'home_pending' &&
+    Boolean(state.rotatingFromProjectId) &&
+    Boolean(tab) &&
+    (!tab.status || tab.status === 'complete');
+  const ownLeftFlowForRotation =
+    state.rotationStage === 'home_pending' &&
+    Boolean(state.rotatingFromProjectId) &&
+    !tab;
+
+  if (ownLeftFlowForRotation) {
+    const own = await tabStillOpen(tabs, state.tabId);
+    if (own && !String(own.url || '').startsWith(FLOW_WORKSPACE_URL)) {
+      await save({ lastAttemptMs: nowMs, rotationStage: 'creating_pending' });
+      return { action: 'needs_sign_in', reason: 'Sign in to Google in the Flow tab' };
+    }
+  }
+
+  if (!homeLoadedForRotation && lastAttempt > 0 && nowMs - lastAttempt < AUTOSTART_RETRY_MS) {
+    return { action: 'waiting' };
+  }
 
   const remembered = state.lastProjectId || projectIdFromUrl(settings.flowProjectId) || settings.flowProjectId || '';
-  const tab = inspected?.tab || null;
 
   if (!tab) {
     // Our own tab still open but not on Flow (e.g. redirected to Google sign-in): flag it.
     const own = await tabStillOpen(tabs, state.tabId);
     if (own && !String(own.url || '').startsWith(FLOW_WORKSPACE_URL)) {
-      await save({ lastAttemptMs: nowMs });
+      await save({ lastAttemptMs: nowMs, ...(state.rotatingFromProjectId ? { rotationStage: 'creating_pending' } : {}) });
       return { action: 'needs_sign_in', reason: 'Sign in to Google in the Flow tab' };
     }
-    const created = await tabs.create({ url: flowProjectUrl(remembered), active: false, pinned: true });
-    await save({ lastAttemptMs: nowMs, tabId: created?.id ?? null });
+    const targetProject = state.rotatingFromProjectId ? '' : remembered;
+    const created = await tabs.create({ url: flowProjectUrl(targetProject), active: false, pinned: true });
+    await save({
+      lastAttemptMs: nowMs,
+      tabId: created?.id ?? null,
+      ...(state.rotatingFromProjectId ? { rotationStage: 'home_pending' } : {}),
+    });
     return { action: 'opened' };
   }
   if (tab.status && tab.status !== 'complete') return { action: 'waiting' };
   if (inspected?.signedIn === false) {
-    await save({ lastAttemptMs: nowMs, tabId: tab.id ?? state.tabId });
+    await save({
+      lastAttemptMs: nowMs,
+      tabId: tab.id ?? state.tabId,
+      ...(state.rotatingFromProjectId ? { rotationStage: 'creating_pending' } : {}),
+    });
     return { action: 'needs_sign_in', reason: 'Sign in to Google Flow' };
   }
   // Signed in, on the Flow home page with no project.
-  if (remembered) {
+  if (remembered && !state.rotatingFromProjectId) {
     await tabs.update(tab.id, { url: flowProjectUrl(remembered) });
     await save({ lastAttemptMs: nowMs, tabId: tab.id });
     return { action: 'navigated' };
   }
-  let clicked = false;
-  try {
-    const [{ result } = {}] = await chromeApi.scripting.executeScript({
-      target: { tabId: tab.id },
-      world: 'MAIN',
-      func: clickNewProjectInPage,
-    });
-    clicked = Boolean(result?.clicked);
-  } catch {
-    clicked = false;
-  }
-  await save({ lastAttemptMs: nowMs, tabId: tab.id });
+  const clicked = await runClickNewProject(chromeApi, tab.id);
+  await save({
+    lastAttemptMs: nowMs,
+    tabId: tab.id,
+    ...(state.rotatingFromProjectId ? { rotationStage: 'creating_pending' } : {}),
+  });
   return clicked
     ? { action: 'creating_project' }
     : { action: 'needs_sign_in', reason: 'Open or create a Google Flow project' };

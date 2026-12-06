@@ -9,9 +9,10 @@ import {
   runGatewayTick,
 } from '../src/background.js';
 import { buildAudioInventory, quoteForJob } from '../src/lib/catalog.js';
-import { getSettings } from '../src/lib/config.js';
-import { reportTelemetry } from '../src/lib/gateway-client.js';
+import { getSettings, saveSettings, normalizeSettings } from '../src/lib/config.js';
+import { claimJob, reportTelemetry } from '../src/lib/gateway-client.js';
 import { AUDIO_AUTOSTART_KEY, AUDIO_WORKSPACE_URLS } from '../src/lib/audio-autostart.js';
+import { AUTOSTART_KEY } from '../src/lib/flow-autostart.js';
 
 function createChromeMock({ sync = {}, local = {}, tabs = [], onSendMessage = null } = {}) {
   const syncStore = { ...sync };
@@ -720,4 +721,245 @@ test('runGatewayTick propagates audio sign-in redirect attention even when Flow 
   assert.equal(disabledFish.settings.autoOpenFish, false);
   const reselectedFish = await handleSettingsSave({ providers: { audio: 'fish' } }, { runGatewayTick: async () => {} });
   assert.equal(reselectedFish.settings.autoOpenFish, false);
+});
+
+test('machineId and machineName normalize from config or local/managed seed and forward in telemetry and claimJob when non-empty', async () => {
+  assert.equal(normalizeSettings({}).machineId, '');
+  assert.equal(normalizeSettings({}).machineName, '');
+  assert.deepEqual(
+    {
+      id: normalizeSettings({ machineId: '  mac-studio-1  ' }).machineId,
+      name: normalizeSettings({ machineName: '  Studio Mac  ' }).machineName,
+    },
+    { id: 'mac-studio-1', name: 'Studio Mac' }
+  );
+
+  // Reads Relay local seed (gatewayRelayMachineId / gatewayRelayMachineName) and managed seed without copying into sync
+  const mock = createChromeMock({
+    sync: {
+      unifiedSettings: {
+        gatewayAuto: true,
+        gatewayUrl: 'http://127.0.0.1:8787',
+        gatewayWorkerId: 'story-studio-1',
+        gatewayKind: 'all',
+      },
+    },
+    local: {
+      unifiedGatewayToken: 'ekw_test_token',
+      gatewayRelayMachineId: 'relay-mac-1',
+      gatewayRelayMachineName: 'Render Mac 1',
+    },
+  });
+  mock.chrome.storage.managed = {
+    async get() {
+      return { machineId: 'managed-mac', machineName: 'Managed Mac' };
+    },
+  };
+  globalThis.chrome = mock.chrome;
+
+  const seeded = await getSettings();
+  assert.equal(seeded.machineId, 'relay-mac-1');
+  assert.equal(seeded.machineName, 'Render Mac 1');
+
+  // Unrelated saveSettings preserves local seed without pinning stale sync values
+  await saveSettings({ gatewayAuto: true });
+  assert.equal(mock.syncStore.unifiedSettings.machineId, undefined);
+
+  // Falls back to managed storage when local and sync are empty
+  delete mock.localStore.gatewayRelayMachineId;
+  delete mock.localStore.gatewayRelayMachineName;
+  const fromManaged = await getSettings();
+  assert.equal(fromManaged.machineId, 'managed-mac');
+  assert.equal(fromManaged.machineName, 'Managed Mac');
+
+  // Restore local seed for runGatewayTick telemetry + claimJob test
+  mock.localStore.gatewayRelayMachineId = 'mac-id-99';
+  mock.localStore.gatewayRelayMachineName = 'Mac Mini 99';
+
+  const tickTelemetry = [];
+  const tickClaims = [];
+  await runGatewayTick({
+    listArtifacts: async () => [],
+    inspectFlowWorkerState: async () => ({ tab: null, projectId: '', account: null, inventory: null, reason: '' }),
+    detectOpenProviders: () => ({ open: new Set(['fish']) }),
+    inspectAudioWorkerState: async () => ({
+      accounts: [{
+        schema: 1,
+        provider: 'fish',
+        accountId: 'fish.u1',
+        source: 'unified.worker',
+        observedAt: new Date().toISOString(),
+        connection: 'connected',
+        signIn: 'signed_in',
+        readiness: 'ready',
+      }],
+      audioInventory: { schema: 1, providers: {} },
+    }),
+    reportTelemetry: async (_s, tel) => {
+      tickTelemetry.push(structuredClone(tel));
+      return { ok: true, control: { dispatchEnabled: true } };
+    },
+    claimJob: async (s, tel) => {
+      tickClaims.push({ settings: s, telemetry: structuredClone(tel) });
+      return { job: null };
+    },
+  });
+
+  assert.equal(tickTelemetry[0].machineId, 'mac-id-99');
+  assert.equal(tickTelemetry[0].machineName, 'Mac Mini 99');
+  assert.equal(tickTelemetry[0].facts.machineId, 'mac-id-99');
+  assert.equal(tickTelemetry[0].facts.machineName, 'Mac Mini 99');
+  assert.equal(tickClaims[0].telemetry.facts.machineId, 'mac-id-99');
+  assert.equal(tickClaims[0].telemetry.facts.machineName, 'Mac Mini 99');
+
+  const prevFetch = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (url, init) => {
+    sent.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, json: async () => ({ ok: true, job: null }) };
+  };
+  try {
+    await reportTelemetry(
+      { gatewayUrl: 'http://127.0.0.1:8787', gatewayToken: 'ekw_t', gatewayWorkerId: 'w1', machineId: 'mac-id-99', machineName: 'Mac Mini 99' },
+      tickTelemetry[0],
+      null
+    );
+    await claimJob(
+      { gatewayUrl: 'http://127.0.0.1:8787', gatewayToken: 'ekw_t', gatewayWorkerId: 'w1', machineId: 'mac-id-99', machineName: 'Mac Mini 99' },
+      tickTelemetry[0],
+      null
+    );
+    assert.equal(sent[0].body.machineId, 'mac-id-99');
+    assert.equal(sent[0].body.machineName, 'Mac Mini 99');
+    assert.equal(sent[0].body.telemetry.facts.machineId, 'mac-id-99');
+    assert.equal(sent[1].body.machineId, 'mac-id-99');
+    assert.equal(sent[1].body.machineName, 'Mac Mini 99');
+    assert.equal(sent[1].body.telemetry.facts.machineName, 'Mac Mini 99');
+
+    // Empty machineId/machineName are omitted
+    await reportTelemetry(
+      { gatewayUrl: 'http://127.0.0.1:8787', gatewayToken: 'ekw_t', gatewayWorkerId: 'w1' },
+      { schema: 1, facts: { extensionVersion: '1.2.0' } },
+      null
+    );
+    assert.equal('machineId' in sent[2].body, false);
+    assert.equal('machineName' in sent[2].body, false);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('runGatewayTick increments jobsCompletedInProject on successful Flow job and rotates Flow tab when idle', async () => {
+  resetCooldownStateForTests();
+  try {
+    const oldPid = '11111111-1111-1111-1111-111111111111';
+    const newPid = '22222222-2222-2222-2222-222222222222';
+    let currentUrl = `https://flow.google.com/project/${oldPid}`;
+    let tabStatus = 'complete';
+    let now = 2_000_000_000;
+    const mock = createChromeMock({
+      sync: {
+        unifiedSettings: {
+          gatewayAuto: true,
+          gatewayUrl: 'http://127.0.0.1:8787',
+          gatewayWorkerId: 'story-studio-1',
+          gatewayKind: 'all',
+          flowProjectRotateEveryJobs: 1,
+        },
+      },
+      local: {
+        unifiedGatewayToken: 'ekw_test_token',
+      },
+    });
+    const updatedUrls = [];
+    let clickedNewProject = 0;
+    mock.chrome.tabs.query = async ({ url } = {}) => {
+      if (url && !String(url).includes('flow.google.com')) return [];
+      return [{ id: 15, status: tabStatus, url: currentUrl }];
+    };
+    mock.chrome.tabs.get = async (id) => {
+      if (id !== 15) throw new Error('No tab');
+      return { id: 15, status: tabStatus, url: currentUrl };
+    };
+    mock.chrome.tabs.update = async (_id, opts) => {
+      updatedUrls.push(opts.url);
+      currentUrl = opts.url;
+      return { id: 15, status: tabStatus, url: currentUrl };
+    };
+    mock.chrome.scripting = {
+      async executeScript({ args, func }) {
+        if (!args && typeof func === 'function') {
+          clickedNewProject += 1;
+          currentUrl = `https://flow.google.com/project/${newPid}`;
+          return [{ result: { clicked: true } }];
+        }
+        const [{ op }] = args;
+        if (op === 'inspectState') {
+          const match = currentUrl.match(/\/project\/([0-9a-f-]+)/i);
+          return [{
+            result: {
+              ok: true,
+              result: {
+                signedIn: true,
+                accountId: 'flow.rot1',
+                projectId: match ? match[1] : '',
+                credits: { value: 100, unit: 'credits', source: 'flow.nzlxg', observedAt: new Date(now).toISOString() },
+              },
+            },
+          }];
+        }
+        if (op === 'generateImage') {
+          return [{ result: { ok: true, result: { base64: 'AQID', mime: 'image/png' } } }];
+        }
+        throw new Error(`Unexpected op ${op}`);
+      },
+    };
+    globalThis.chrome = mock.chrome;
+
+    let claims = 0;
+    const deps = {
+      nowMs: () => now,
+      listArtifacts: async () => [],
+      saveArtifact: async () => {},
+      deleteArtifact: async () => {},
+      reportTelemetry: async () => ({ ok: true, control: { dispatchEnabled: true, pacing: { minSeconds: 3, maxSeconds: 3 } } }),
+      claimJob: async () => {
+        claims += 1;
+        if (claims === 1) {
+          return { job: { jobId: 'job_flow_rot_1', kind: 'image', prompt: 'Rotate me', modelKey: 'BELUGA', aspectRatio: '16:9' } };
+        }
+        return { job: null };
+      },
+      reportResult: async () => ({ ok: true }),
+    };
+
+    // Job 1 succeeds in oldPid -> increments jobsCompletedInProject to 1
+    const rJob = await runGatewayTick(deps);
+    assert.equal(rJob.ok, true);
+    assert.equal(rJob.kind, 'image');
+    assert.equal(mock.localStore[AUTOSTART_KEY].jobsCompletedInProject, 1);
+
+    // Advance past cooldown -> idle tick triggers rotation to Flow home and skips claimJob
+    now += 60_000;
+    const rRot = await runGatewayTick(deps);
+    assert.equal(rRot.ok, true);
+    assert.equal(rRot.autostart, 'rotating');
+    assert.equal(claims, 1);
+    assert.deepEqual(updatedUrls, ['https://flow.google.com/']);
+
+    // Next tick on Flow home -> clicks New project, which opens newPid
+    const rCreate = await runGatewayTick(deps);
+    assert.equal(rCreate.ok, true);
+    assert.equal(rCreate.autostart, 'creating_project');
+    assert.equal(clickedNewProject, 1);
+
+    // Next tick on newPid -> completes rotation, updates remembered projectId, resets counter to 0
+    const rDone = await runGatewayTick(deps);
+    assert.equal(rDone.ok, true);
+    assert.equal(claims, 2);
+    assert.equal(mock.localStore[AUTOSTART_KEY].lastProjectId, newPid);
+    assert.equal(mock.localStore[AUTOSTART_KEY].jobsCompletedInProject, 0);
+  } finally {
+    resetCooldownStateForTests();
+  }
 });

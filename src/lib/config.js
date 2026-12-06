@@ -25,12 +25,17 @@ export const DEFAULTS = Object.freeze({
   autoOpenFlow: true,
   autoOpenElevenLabs: false,
   autoOpenFish: false,
+  flowProjectRotateEveryJobs: 150,
+  machineId: '',
+  machineName: '',
   rpcIds: { ...FLOW_RPC_DEFAULTS },
 });
 
 const STORAGE_KEY = 'unifiedSettings';
 const TOKEN_KEY = 'unifiedGatewayToken';
 const REVISION_KEY = 'unifiedControlRevision';
+const MACHINE_ID_KEY = 'gatewayRelayMachineId';
+const MACHINE_NAME_KEY = 'gatewayRelayMachineName';
 
 export function normalizeFlowProjectId(value) {
   const raw = String(value || '').trim();
@@ -56,6 +61,21 @@ export function normalizeProviders(raw = {}) {
   };
 }
 
+export function normalizeRotateEveryJobs(value) {
+  if (value === undefined || value === null || value === '') {
+    return DEFAULTS.flowProjectRotateEveryJobs;
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) {
+    return DEFAULTS.flowProjectRotateEveryJobs;
+  }
+  return Math.max(0, Math.min(100000, Math.floor(parsed)));
+}
+
+function normalizeMachineField(value, maxLen = 128) {
+  return String(value ?? '').trim().slice(0, maxLen);
+}
+
 export function normalizeSettings(raw = {}, token = '') {
   const minDelay = Math.max(0, Math.min(3600, Number(raw.humanDelayMinSec ?? DEFAULTS.humanDelayMinSec) || 0));
   const maxDelay = Math.max(minDelay, Math.min(3600, Number(raw.humanDelayMaxSec ?? DEFAULTS.humanDelayMaxSec) || 0));
@@ -73,25 +93,70 @@ export function normalizeSettings(raw = {}, token = '') {
     autoOpenFlow: raw.autoOpenFlow !== false,
     autoOpenElevenLabs: raw.autoOpenElevenLabs === true,
     autoOpenFish: raw.autoOpenFish === true,
+    flowProjectRotateEveryJobs: normalizeRotateEveryJobs(raw.flowProjectRotateEveryJobs),
+    machineId: normalizeMachineField(raw.machineId ?? raw.machine_id),
+    machineName: normalizeMachineField(raw.machineName ?? raw.machine_name),
     rpcIds: normalizeRpcIds(raw.rpcIds),
   };
 }
 
 export async function getSettings() {
-  const [syncData, localData] = await Promise.all([
+  const [syncData, localData, managedData] = await Promise.all([
     chrome.storage.sync.get(STORAGE_KEY).catch(() => ({})),
-    chrome.storage.local.get([TOKEN_KEY, REVISION_KEY]).catch(() => ({})),
+    chrome.storage.local.get([
+      TOKEN_KEY,
+      REVISION_KEY,
+      MACHINE_ID_KEY,
+      MACHINE_NAME_KEY,
+      'machineId',
+      'machineName',
+    ]).catch(() => ({})),
+    chrome.storage.managed?.get?.(null)?.catch?.(() => ({})) || Promise.resolve({}),
   ]);
-  const normalized = normalizeSettings(syncData?.[STORAGE_KEY] || {}, localData?.[TOKEN_KEY] || '');
+  const syncRaw = syncData?.[STORAGE_KEY] || {};
+  const machineId =
+    syncRaw.machineId ||
+    syncRaw.machine_id ||
+    localData?.machineId ||
+    localData?.[MACHINE_ID_KEY] ||
+    managedData?.machineId ||
+    managedData?.machine_id ||
+    '';
+  const machineName =
+    syncRaw.machineName ||
+    syncRaw.machine_name ||
+    localData?.machineName ||
+    localData?.[MACHINE_NAME_KEY] ||
+    managedData?.machineName ||
+    managedData?.machine_name ||
+    '';
+  const normalized = normalizeSettings(
+    {
+      ...syncRaw,
+      ...(machineId ? { machineId } : {}),
+      ...(machineName ? { machineName } : {}),
+    },
+    localData?.[TOKEN_KEY] || ''
+  );
   normalized.controlRevision = localData?.[REVISION_KEY] || null;
   return normalized;
 }
 
 export async function saveSettings(patch = {}) {
-  const current = await getSettings();
+  const [current, syncData] = await Promise.all([
+    getSettings(),
+    chrome.storage.sync.get(STORAGE_KEY).catch(() => ({})),
+  ]);
+  const existingSync = syncData?.[STORAGE_KEY] || {};
   const nextToken = patch.gatewayToken !== undefined ? String(patch.gatewayToken).trim() : current.gatewayToken;
   const merged = normalizeSettings({ ...current, ...patch }, nextToken);
   const { gatewayToken: _omit, ...syncPayload } = merged;
+  if (patch.machineId === undefined && patch.machine_id === undefined && !existingSync.machineId && !existingSync.machine_id) {
+    delete syncPayload.machineId;
+  }
+  if (patch.machineName === undefined && patch.machine_name === undefined && !existingSync.machineName && !existingSync.machine_name) {
+    delete syncPayload.machineName;
+  }
   await chrome.storage.sync.set({ [STORAGE_KEY]: syncPayload });
   if (patch.gatewayToken !== undefined) {
     await chrome.storage.local.set({ [TOKEN_KEY]: nextToken });

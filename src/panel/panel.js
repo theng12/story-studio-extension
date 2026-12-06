@@ -417,6 +417,9 @@ function renderState(res) {
   if (document.activeElement !== $('cfg-project')) $('cfg-project').value = settings.flowProjectId || '';
   if (document.activeElement !== $('cfg-min-delay')) $('cfg-min-delay').value = settings.humanDelayMinSec ?? 5;
   if (document.activeElement !== $('cfg-max-delay')) $('cfg-max-delay').value = settings.humanDelayMaxSec ?? 15;
+  if ($('cfg-rotate-jobs') && document.activeElement !== $('cfg-rotate-jobs')) {
+    $('cfg-rotate-jobs').value = settings.flowProjectRotateEveryJobs ?? 150;
+  }
   if ($('cfg-auto-elevenlabs')) $('cfg-auto-elevenlabs').checked = Boolean(settings.autoOpenElevenLabs);
   if ($('cfg-auto-fish')) $('cfg-auto-fish').checked = Boolean(settings.autoOpenFish);
 
@@ -661,11 +664,13 @@ $('cfg-save').addEventListener('click', async () => {
   try {
     const gatewayUrl = $('cfg-url').value.trim();
     await ensureGatewayHostPermission(gatewayUrl);
+    const rotateRaw = $('cfg-rotate-jobs')?.value;
     const patch = {
       gatewayUrl,
       flowProjectId: $('cfg-project').value.trim(),
       humanDelayMinSec: Number($('cfg-min-delay').value || 0),
       humanDelayMaxSec: Number($('cfg-max-delay').value || 0),
+      ...($('cfg-rotate-jobs') ? { flowProjectRotateEveryJobs: rotateRaw === '' ? 150 : Number(rotateRaw) } : {}),
       ...($('cfg-auto-elevenlabs') ? { autoOpenElevenLabs: $('cfg-auto-elevenlabs').checked } : {}),
       ...($('cfg-auto-fish') ? { autoOpenFish: $('cfg-auto-fish').checked } : {}),
     };

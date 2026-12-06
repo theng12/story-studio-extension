@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.8
+- Rotates idle Google Flow tabs cleanly to a fresh project every `150` completed jobs (`flowProjectRotateEveryJobs`, configurable in Advanced settings) so long-running browser tabs stay light.
+- Forwards `machineId` and `machineName` (from managed seed/config) in worker telemetry and claims so Gateway can group workers by Mac.
+
 ## 1.2.7
 - Automatically opens and self-heals pinned background tabs for enabled or selected audio providers (ElevenLabs and Fish Audio) using the same 45 s backoff and sign-in attention flagging as Google Flow (`autoOpenElevenLabs`, `autoOpenFish`).
 - Reports `extensionVersion` in every telemetry heartbeat and job claim so Gateway's fleet audit can detect outdated workers.
