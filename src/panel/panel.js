@@ -338,7 +338,11 @@ function renderWorkspace() {
 
 function renderState(res) {
   if (!res?.ok) return;
-  const { settings, flow, providers, status, recent, retainedCount } = res;
+  const { settings, flow, providers, status, recent, retainedCount, versions } = res;
+  if (versions && $('version-tag')) {
+    $('version-tag').textContent = `v${versions.extension}${versions.gateway ? ` · GW ${versions.gateway}` : ''}`;
+    $('version-tag').title = versions.label || '';
+  }
   $('gateway-auto').checked = settings.gatewayAuto !== false;
   const dotLevel = status?.level === 'error' ? 'err' : (status?.level || 'info');
   $('status-dot').className = `dot ${dotLevel}`;

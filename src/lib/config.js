@@ -22,6 +22,7 @@ export const DEFAULTS = Object.freeze({
   providers: { image: 'auto', video: 'auto', audio: 'auto' },
   humanDelayMinSec: 5,
   humanDelayMaxSec: 15,
+  autoOpenFlow: true,
   rpcIds: { ...FLOW_RPC_DEFAULTS },
 });
 
@@ -67,6 +68,7 @@ export function normalizeSettings(raw = {}, token = '') {
     providers: normalizeProviders(raw.providers),
     humanDelayMinSec: minDelay,
     humanDelayMaxSec: maxDelay,
+    autoOpenFlow: raw.autoOpenFlow !== false,
     rpcIds: normalizeRpcIds(raw.rpcIds),
   };
 }

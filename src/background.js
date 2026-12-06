@@ -5,6 +5,7 @@ import { selectPreferredFlowTab, projectIdFromUrl } from './lib/flow-tabs.js';
 import { flowCommand } from './lib/flow-exec.js';
 import { claimJob, reportFailure, reportProgress, reportResult, reportTelemetry, testGateway } from './lib/gateway-client.js';
 import { deleteArtifact, listArtifacts, saveArtifact } from './lib/artifacts.js';
+import { ensureFlowWorkspace } from './lib/flow-autostart.js';
 
 const ALARM_NAME = 'unifiedGatewayTick';
 const STATUS_KEY = 'unifiedStatus';
@@ -12,6 +13,7 @@ const RECENT_KEY = 'unifiedRecent';
 const VERIFIED_KEY = 'unifiedVerifiedConnection';
 const QUOTA_CACHE_KEY = 'unifiedQuotaProbeCache';
 const COOLDOWN_STATE_KEY = 'unifiedCooldownState';
+const PAIRED_KEY = 'unifiedPairedVersions';
 const DEFAULT_PACING = { minSeconds: 5, maxSeconds: 15 };
 // Humanized pacing is always on: no configuration (Gateway, Relay or panel) can disable it.
 // A zero or too-tight range is raised to this floor so back-to-back jobs never look scripted.
@@ -129,6 +131,20 @@ function extensionVersion() {
   return typeof chrome !== 'undefined' ? chrome.runtime?.getManifest?.()?.version || '1.0.0' : '1.0.0';
 }
 
+export function versionLabel(extVersion, gatewayVersion) {
+  return `Story Studio Extension v${extVersion}${gatewayVersion ? ` · Gateway ${gatewayVersion}` : ''}`;
+}
+
+async function refreshActionTitle(gatewayVersion = null) {
+  if (typeof chrome === 'undefined' || !chrome.action?.setTitle) return;
+  await chrome.action.setTitle({ title: versionLabel(extensionVersion(), gatewayVersion) }).catch?.(() => {});
+}
+
+async function recordPairedVersions(gatewayVersion) {
+  await storageLocalSet({ [PAIRED_KEY]: { gatewayVersion, seenAt: Date.now() } });
+  await refreshActionTitle(gatewayVersion);
+}
+
 async function queryAllTabs(deps = {}) {
   if (deps.queryTabs) return await deps.queryTabs();
   if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
@@ -184,6 +200,7 @@ export async function inspectFlowWorkerState(settings = null, options = {}) {
       projectId: '',
       account: null,
       inventory: null,
+      signedIn: false,
       reason: 'Open Google Flow in this browser',
     };
   }
@@ -200,6 +217,7 @@ export async function inspectFlowWorkerState(settings = null, options = {}) {
       projectId,
       account: null,
       inventory: null,
+      signedIn: false,
       reason: 'Sign in to Google Flow',
     };
   }
@@ -209,6 +227,7 @@ export async function inspectFlowWorkerState(settings = null, options = {}) {
       projectId: '',
       account: null,
       inventory: null,
+      signedIn: true,
       reason: 'Open any Google Flow project tab',
     };
   }
@@ -226,7 +245,7 @@ export async function inspectFlowWorkerState(settings = null, options = {}) {
     balance: pageState.credits || null,
   };
   const inventory = buildUnifiedInventory({ signedIn: true, projectId, observedAt });
-  return { tab, projectId, account, inventory, reason: '' };
+  return { tab, projectId, account, inventory, signedIn: true, reason: '' };
 }
 
 export async function retryPendingDeliveries(settings, deps = {}) {
@@ -630,6 +649,24 @@ export async function runGatewayTick(deps = {}) {
     const hasOpenAudio = openAudioProviders.length > 0 || audioAccounts.length > 0;
     const primaryAccount = inspected.account || audioAccounts[0] || null;
 
+    // Self-heal the Flow workspace: open/reopen a project tab (or press New project) so the
+    // worker becomes live with no manual clicks after a browser start or extension update.
+    let autostart = { action: 'none' };
+    const runAutostart = deps.ensureFlowWorkspace || (deps.inspectFlowWorkerState ? null : ensureFlowWorkspace);
+    if (runAutostart) {
+      try {
+        autostart = await runAutostart({
+          inspected,
+          settings,
+          chromeApi: typeof chrome !== 'undefined' ? chrome : null,
+          nowMs,
+        });
+      } catch {
+        autostart = { action: 'none' };
+      }
+    }
+    const flowTabFact = inspected.tab ? (inspected.projectId ? 'flow' : 'home') : null;
+
     const observedMs = Date.now() - 50;
     const observedAt = new Date(observedMs).toISOString();
     const fallbackProvider = hasOpenAudio ? openAudioProviders[0] : 'flow';
@@ -646,7 +683,11 @@ export async function runGatewayTick(deps = {}) {
           readiness: 'not_ready',
         };
     const workerStateFields = buildWorkerState({
-      baseAccount: stateAccount,
+      baseAccount: {
+        ...stateAccount,
+        ...(flowTabFact ? { tab: flowTabFact } : {}),
+        ...(inspected.projectId ? { projectId: inspected.projectId } : {}),
+      },
       observedAt,
       paused: false,
       attention: !primaryAccount,
@@ -665,6 +706,9 @@ export async function runGatewayTick(deps = {}) {
       ...(openAudioProviders.length ? { audioProviders: openAudioProviders } : {}),
     };
     const tel = await sendTelemetry(settings, telemetry, accountPayload);
+    if (tel?.control?.gatewayVersion) {
+      await recordPairedVersions(String(tel.control.gatewayVersion));
+    }
     let persistCooldown = false;
     if (tel?.control?.pacing && Number.isFinite(Number(tel.control.pacing.minSeconds)) && Number.isFinite(Number(tel.control.pacing.maxSeconds))) {
       cooldownStateMem.controlPacing = {
@@ -724,8 +768,13 @@ export async function runGatewayTick(deps = {}) {
       return { ok: true };
     }
     if (!inspected.account && !hasOpenAudio) {
-      await setStatus(inspected.reason || 'Waiting for Flow workspace tab.', 'warn');
-      return { ok: true };
+      const why = autostart.reason
+        || (autostart.action === 'opened' ? 'Opening Google Flow…'
+          : autostart.action === 'navigated' ? 'Opening your Flow project…'
+            : autostart.action === 'creating_project' ? 'Starting a new Flow project…'
+              : inspected.reason || 'Waiting for Flow workspace tab.');
+      await setStatus(why, autostart.action === 'needs_sign_in' ? 'err' : 'warn');
+      return { ok: true, autostart: autostart.action };
     }
     if (inCooldown) {
       const remainSec = Math.max(1, Math.ceil((cooldownStateMem.cooldownUntilMs - nowMs) / 1000));
@@ -1065,6 +1114,7 @@ export async function handleRevealToken(deps = {}) {
 
 export function registerExtensionListeners() {
   chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+  void refreshActionTitle(null);
   chrome.alarms?.create?.(ALARM_NAME, { periodInMinutes: 0.5 });
   chrome.alarms?.onAlarm?.addListener?.((alarm) => {
     if (alarm.name === ALARM_NAME) void runGatewayTick();
@@ -1094,7 +1144,7 @@ export function registerExtensionListeners() {
         const [inspected, allTabs, local, retained] = await Promise.all([
           inspectFlowWorkerState(settings),
           queryAllTabs(),
-          hasChromeStorageLocal() ? chrome.storage.local.get([STATUS_KEY, RECENT_KEY, VERIFIED_KEY]).catch(() => ({})) : Promise.resolve({}),
+          hasChromeStorageLocal() ? chrome.storage.local.get([STATUS_KEY, RECENT_KEY, VERIFIED_KEY, PAIRED_KEY]).catch(() => ({})) : Promise.resolve({}),
           listArtifacts().catch(() => []),
         ]);
         const { open, detectedByMode } = detectOpenProviders(allTabs);
@@ -1116,6 +1166,11 @@ export function registerExtensionListeners() {
           },
           providers: { open: [...open], detected: detectedByMode },
           status: local[STATUS_KEY] || { text: 'Ready', level: 'info' },
+          versions: {
+            extension: extensionVersion(),
+            gateway: local[PAIRED_KEY]?.gatewayVersion || null,
+            label: versionLabel(extensionVersion(), local[PAIRED_KEY]?.gatewayVersion || null),
+          },
           recent: local[RECENT_KEY] || [],
           retainedCount: retained.length,
         };
